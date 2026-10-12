@@ -131,6 +131,23 @@ async def test_close_transport_error_does_not_kill_reconnect():
         await asyncio.wait_for(stream.close(), .5)
 
 
+def test_keyterms_encoded_as_repeated_query_parameters():
+    stream, _ = stream_factory([], [], [], keyterms=['thrembo', 'Hermes', 'thrembo', '  ', ' A&B '])
+    query = parse_qs(urlparse(stream.url).query)
+    assert query['keyterms'] == ['thrembo', 'Hermes', 'A&B']
+
+
+def test_no_dictionary_leaves_wire_unchanged():
+    stream, _ = stream_factory([], [], [])
+    assert 'keyterms' not in parse_qs(urlparse(stream.url).query)
+
+
+@pytest.mark.parametrize('terms', ['thrembo', [7], ['x' * 51], ['x'] * 101])
+def test_invalid_keyterms_rejected(terms):
+    with pytest.raises(ValueError, match='keyterms'):
+        stream_factory([], [], [], keyterms=terms)
+
+
 def test_missing_key_fails_without_local_fallback():
     with pytest.raises(ValueError, match='ELEVENLABS_API_KEY'):
         ScribeRealtimeStream(api_key='', on_commit=lambda *args: None, on_error=lambda *args: None)

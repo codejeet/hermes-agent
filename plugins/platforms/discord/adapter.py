@@ -4946,6 +4946,7 @@ class DiscordAdapter(BasePlatformAdapter):
                         stream = ScribeRealtimeStream(
                             api_key=key, model_id=cfg.get("model_id", "scribe_v2_realtime"),
                             language_code=cfg.get("language_code"),
+                            keyterms=cfg.get("keyterms"),
                             on_commit=lambda text, epoch, uid=user_id: schedule(
                                 self._deliver_realtime_transcript(guild_id, uid, text, epoch, receiver)),
                             on_error=error,

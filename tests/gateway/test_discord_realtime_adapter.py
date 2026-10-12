@@ -47,6 +47,7 @@ def setup(monkeypatch):
 @pytest.mark.asyncio
 async def test_pcm_sent_immediately_during_playback_and_callbacks_do_not_block(monkeypatch):
     a, receiver, streams = setup(monkeypatch)
+    a._voice_stt_cfg['keyterms'] = ['thrembo', 'Hermes']
     entered, release = asyncio.Event(), asyncio.Event()
     async def callback(**kw):
         entered.set()
@@ -56,6 +57,7 @@ async def test_pcm_sent_immediately_during_playback_and_callbacks_do_not_block(m
     try:
         receiver.pcm_queue.put_nowait((42, bytes(3840)))
         await until(lambda: streams and streams[0].frames)
+        assert streams[0].options['keyterms'] == ['thrembo', 'Hermes']
         streams[0].options['on_commit']('Computer hello', None)
         await until(entered.is_set)
         receiver.pcm_queue.put_nowait((42, bytes(3840)))

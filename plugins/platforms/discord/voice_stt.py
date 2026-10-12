@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 class ScribeRealtimeStream:
     def __init__(self, *, api_key, on_commit, on_error, model_id="scribe_v2_realtime",
-                 language_code=None, queue_size=100, reconnect_delay=1.0, connect=None):
+                 language_code=None, keyterms=None, queue_size=100, reconnect_delay=1.0, connect=None):
         if not api_key:
             raise ValueError("ELEVENLABS_API_KEY is required for Discord realtime transcription")
         if model_id != "scribe_v2_realtime":
@@ -25,12 +25,21 @@ class ScribeRealtimeStream:
         self._api_key = api_key
         self._on_commit = on_commit
         self._on_error = on_error
-        params = dict(model_id=model_id, audio_format="pcm_48000", commit_strategy="vad",
+        params: dict[str, str | int | list[str]] = dict(model_id=model_id, audio_format="pcm_48000", commit_strategy="vad",
                       vad_silence_threshold_secs="0.5", min_speech_duration_ms=100,
                       min_silence_duration_ms=100, include_timestamps="false")
         if language_code:
             params["language_code"] = language_code
-        self.url = "wss://api.elevenlabs.io/v1/speech-to-text/realtime?" + urlencode(params)
+        if keyterms is not None:
+            # Keep vocabulary bounded and use repeated query keys, not a Python
+            # list literal. Never inject dictionary words into transcript text.
+            if (not isinstance(keyterms, (list, tuple)) or len(keyterms) > 100
+                    or any(not isinstance(term, str) or len(term.strip()) > 50 for term in keyterms)):
+                raise ValueError("keyterms must be a list of at most 100 strings, each at most 50 characters")
+            terms = list(dict.fromkeys(term.strip() for term in keyterms if term.strip()))
+            if terms:
+                params["keyterms"] = terms
+        self.url = "wss://api.elevenlabs.io/v1/speech-to-text/realtime?" + urlencode(params, doseq=True)
         self.queue = asyncio.Queue(maxsize=queue_size)
         self.dropped_chunks = 0
         self.task = None
