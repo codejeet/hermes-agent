@@ -19204,15 +19204,19 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
         """Generate TTS audio and send as a voice message before the text reply."""
         audio_path = None
         actual_path = None
-        live = getattr(event, "_hermes_voice_live", None)
+        live = getattr(event, "_hermes_voice_audio_live", None) or getattr(event, "_hermes_voice_live", None)
         # Capture the audio epoch BEFORE synthesis, including normal/non-director
         # TTS. A stop during synthesis must not become a fresh playback request.
         voice_adapter = self._adapter_for_source(event.source)
         voice_guild = self._get_guild_id(event)
         if voice_guild and callable(getattr(type(voice_adapter), "voice_audio_generation", None)):
             audio_epoch = voice_adapter.voice_audio_generation(voice_guild)
+            speech_generation = getattr(voice_adapter, "voice_speech_generation", None)
+            has_speech_epoch = callable(getattr(type(voice_adapter), "voice_speech_generation", None))
+            speech_epoch = speech_generation(voice_guild) if has_speech_epoch else None
             previous_live = live
             live = lambda: (audio_epoch == voice_adapter.voice_audio_generation(voice_guild)
+                            and (not has_speech_epoch or speech_epoch == speech_generation(voice_guild))
                             and (not callable(previous_live) or previous_live()))
         if callable(live) and not live():
             return False

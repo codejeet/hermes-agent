@@ -529,7 +529,8 @@ class VoiceReceiver:
     _anonymous_connections = itertools.count(1)
 
     def __init__(self, voice_client, allowed_user_ids: set = None, *,
-                 authorize_user=None, streaming=False, allow_unknown_speakers=False):
+                 authorize_user=None, streaming=False, allow_unknown_speakers=False,
+                 on_voice_activity=None):
         self._vc = voice_client
         self._allowed_user_ids = allowed_user_ids or set()
         self._authorize_user = authorize_user
@@ -540,6 +541,13 @@ class VoiceReceiver:
         # unbounded call_soon_threadsafe callback for every received packet.
         self.pcm_queue = queue.Queue(maxsize=250)
         self._running = False
+        self._activity = None
+        if on_voice_activity is not None:
+            try:
+                from .voice_activity import PCMVoiceActivity
+            except ImportError:
+                from voice_activity import PCMVoiceActivity
+            self._activity = PCMVoiceActivity(asyncio.get_running_loop(), on_voice_activity)
 
         # Decryption
         self._secret_key: Optional[bytes] = None
@@ -584,6 +592,8 @@ class VoiceReceiver:
     def stop(self):
         """Stop listening and clean up."""
         self._running = False
+        if self._activity is not None:
+            self._activity.close()
         try:
             conn = self._vc._connection
             conn.remove_socket_listener(self._on_packet)
@@ -804,6 +814,8 @@ class VoiceReceiver:
             with self._lock:
                 if not self._running:
                     return
+                if self._activity is not None and user_id:
+                    self._activity.feed(user_id, pcm)
                 if self.streaming:
                     try:
                         self.pcm_queue.put_nowait((user_id, pcm))
@@ -4128,8 +4140,10 @@ class DiscordAdapter(BasePlatformAdapter):
         from gateway.voice_director import current_voice_output_guard
         guard = current_voice_output_guard()
         generation = self.voice_audio_generation(guild_id)
+        speech_generation = self.voice_speech_generation(guild_id)
         def live():
             return (generation == self.voice_audio_generation(guild_id)
+                    and speech_generation == self.voice_speech_generation(guild_id)
                     and guild_id not in getattr(self, "_voice_audio_muted", set())
                     and (guard is None or guard()))
         if not live():
@@ -4284,6 +4298,7 @@ class DiscordAdapter(BasePlatformAdapter):
                         and self.is_voice_participant_allowed(guild_id, uid)
                     ),
                     streaming=bool(getattr(self, "_voice_stt_cfg", {}).get("provider")),
+                    on_voice_activity=lambda uid: self._on_voice_activity(guild_id, receiver, uid),
                 )
                 self._voice_receivers[guild_id] = receiver
                 receiver.start()
@@ -4359,6 +4374,38 @@ class DiscordAdapter(BasePlatformAdapter):
     def voice_audio_generation(self, guild_id: int) -> int:
         return getattr(self, "_voice_audio_generations", {}).get(guild_id, 0)
 
+    def voice_speech_generation(self, guild_id: int) -> int:
+        """Speech-only output epoch; capture before TTS as well as playback."""
+        return getattr(self, "_voice_speech_generations", {}).get(guild_id, 0)
+
+    def is_voice_speech_active(self, guild_id: int) -> bool:
+        mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
+        if mixer is not None:
+            return bool(mixer.speech_active)
+        vc = self._voice_clients.get(guild_id)
+        return bool(vc and getattr(self, "_voice_legacy_lanes", {}).get(guild_id) == "speech"
+                    and vc.is_playing())
+
+    def stop_voice_speech(self, guild_id: int) -> None:
+        """Event-loop API: invalidate speech, preserving media, input and jobs."""
+        if not hasattr(self, "_voice_speech_generations"):
+            self._voice_speech_generations = {}
+        self._voice_speech_generations[guild_id] = self.voice_speech_generation(guild_id) + 1
+        mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
+        if mixer is not None:
+            mixer.stop_speech()
+        elif self.is_voice_speech_active(guild_id):
+            self._voice_clients[guild_id].stop()
+
+    def _on_voice_activity(self, guild_id: int, receiver, user_id: int) -> None:
+        """Runs on the event loop, never on the UDP thread or through a model."""
+        if (self._voice_receivers.get(guild_id) is receiver and receiver._running
+                and self._voice_clients.get(guild_id) is receiver._vc
+                and receiver._vc.is_connected()
+                and self.is_voice_participant_allowed(guild_id, user_id)
+                and self.is_voice_speech_active(guild_id)):
+            self.stop_voice_speech(guild_id)
+
     def is_voice_audio_active(self, guild_id: int) -> bool:
         mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
         if mixer is not None:
@@ -4378,6 +4425,9 @@ class DiscordAdapter(BasePlatformAdapter):
         if not hasattr(self, "_voice_audio_generations"):
             self._voice_audio_generations = {}
         self._voice_audio_generations[guild_id] = self.voice_audio_generation(guild_id) + 1
+        if not hasattr(self, "_voice_speech_generations"):
+            self._voice_speech_generations = {}
+        self._voice_speech_generations[guild_id] = self.voice_speech_generation(guild_id) + 1
         if not hasattr(self, "_voice_audio_muted"):
             self._voice_audio_muted = set()
         if mute:
@@ -4412,8 +4462,10 @@ class DiscordAdapter(BasePlatformAdapter):
         from gateway.voice_director import current_voice_output_guard
         inherited = current_voice_output_guard()
         generation = self.voice_audio_generation(guild_id)
+        speech_generation = self.voice_speech_generation(guild_id)
         def live():
             return (generation == self.voice_audio_generation(guild_id)
+                    and (media or speech_generation == self.voice_speech_generation(guild_id))
                     and guild_id not in getattr(self, "_voice_audio_muted", set())
                     and (is_current is None or is_current())
                     and (inherited is None or inherited()))
@@ -4543,6 +4595,9 @@ class DiscordAdapter(BasePlatformAdapter):
                 )
                 source = discord.PCMVolumeTransformer(source, volume=1.0)
                 vc.play(source, after=_after)
+                if not hasattr(self, "_voice_legacy_lanes"):
+                    self._voice_legacy_lanes = {}
+                self._voice_legacy_lanes[guild_id] = "media" if media else "speech"
                 try:
                     if is_current is None:
                         await asyncio.wait_for(done.wait(), timeout=playback_timeout)
@@ -4567,6 +4622,7 @@ class DiscordAdapter(BasePlatformAdapter):
                     raise
                 return True
             finally:
+                getattr(self, "_voice_legacy_lanes", {}).pop(guild_id, None)
                 if receiver:
                     receiver.resume()
         finally:

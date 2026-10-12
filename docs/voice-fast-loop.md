@@ -55,9 +55,40 @@ Programmatic joins without an explicit approved inviter retain restricted intake
   Voice workers retain the real user's identity, source, permissions, and normal
   tool approvals; only their internal session/writer identity is separate.
 
-Stop latency includes end-of-utterance detection and STT; this does not promise
-sample-level acoustic barge-in. Ordinary background speech must not continually
-cut off the assistant or launch expensive work.
+Explicit stop-command latency still includes transcript completion. Acoustic
+barge-in is separate: 160 ms of sustained energetic decoded PCM interrupts active
+assistant speech without waiting for STT. It does not cancel thinking or accepted
+work, and it preserves music/media. Silence and brief clicks do not trigger it.
+This is an energy gate, not semantic speech recognition; loud sustained room noise
+can still resemble speech. Receiver/admission checks, a 500 ms cooldown, bounded
+handoff, and stale-event expiry prevent old activity from cutting later playback.
+
+## Transcript bursts and historical context
+
+Only one fast turn per speaker/source/connection is processed at a time. Speech
+arriving while it is thinking joins one bounded next batch; it does not cancel or
+restart the active turn or create a parallel router call. Other speakers and
+independent background jobs remain free to progress. Stop/mute bypass the batch
+and clear pending speech immediately, without cancelling accepted work.
+
+`voice.transcript_batch_window_ms` optionally collects initial fragments across a
+short silence window (0–1000 ms, default 0: no added delay). Debouncing has a 1.5 s
+maximum wait once the prior fast turn finishes. Pending input is bounded to 24
+fragments / 12,000 characters per lane, 64 lanes, and 30 s age. Overflow is discarded
+without execution rather than executing a command with missing qualifiers. Input
+batch metrics log counts/timing, not transcript contents.
+
+Approved speakers receive a read-only LCM brief from the actual linked chat session
+and resolved profile: up to six uncondensed summaries, recent dialogue, and bounded
+keyword recall within a 6,000-character prompt budget. Reads run off the event loop
+with a 75 ms SQLite deadline. Missing history falls back explicitly; it never starts
+an LCM engine/migration or widens into unrelated sessions. Guests retain their
+existing in-call conversation path.
+
+Luna may answer directly from supplied historical evidence. Astra work receives
+the same brief plus the linked session ID for deeper `lcm_grep` / `lcm_load_session`
+retrieval while keeping its own independent execution session. This is bounded
+context, not exhaustive recall or a new persistence pipeline for every voice turn.
 
 ## ElevenLabs Scribe v2 Realtime
 
