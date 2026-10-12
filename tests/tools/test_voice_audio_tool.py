@@ -169,7 +169,7 @@ async def test_real_discord_mixer_plays_generated_pcm_and_interrupts(tmp_path):
     result = await audio.control(a, 111, 'play', media=media, epoch=a.voice_audio_generation(111))
     assert result['status'] == 'queued'
     deadline = asyncio.get_running_loop().time() + 3
-    while not a._voice_mixers[111].speech_active:
+    while not a._voice_mixers[111].media_active:
         assert asyncio.get_running_loop().time() < deadline
         await asyncio.sleep(.01)
     frame = a._voice_mixers[111].read()
@@ -178,6 +178,7 @@ async def test_real_discord_mixer_plays_generated_pcm_and_interrupts(tmp_path):
     a.stop_voice_audio(111)
     await asyncio.wait_for(a._voice_audio_tool_states[111]['task'], 1)
     assert not a._voice_mixers[111].speech_active
+    assert not a._voice_mixers[111].media_active
     assert (await audio.control(a, 111, 'status'))['status'] == 'interrupted'
 
 

@@ -123,10 +123,15 @@ Workflows:
    generation backend or silently purchase music-generation services.
 
 The tool downloads/probes off the voice event loop, schedules playback, and
-returns without waiting for the recording to finish. Speech and media use the
-same interruptible foreground output path. "Queued" is not proof someone heard
-it. `status` observes the media task; a failed/interrupted file is not reported as
-finished. Temporary web downloads are removed when playback ends or is rejected.
+returns without waiting for the recording to finish. With the continuous mixer,
+media plays in its own finite lane alongside spoken replies. Media keeps advancing
+at 20% volume during speech, then returns smoothly to full volume over 400 ms.
+Ordinary addressed questions preserve the media; speech replies remain serialized.
+Explicit stop/mute clears both lanes and invalidates queued or decoding clips.
+Ambient audio remains a separate loop. Without the mixer, playback stays serial.
+"Queued" is not proof someone heard it. `status` observes the media lane/task;
+a failed/interrupted file is not reported as finished. Temporary web downloads
+are removed when playback ends or is rejected.
 
 Accepted media must contain a real audio stream and have a known duration. The
 initial file limits are 100 MB and 20 minutes to bound whole-PCM mixer memory;

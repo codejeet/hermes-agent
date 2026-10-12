@@ -17,8 +17,9 @@ encodes and sends the single mixed frame.
 This gives us, for one voice connection at once:
 
   * an always-on low-volume **ambient/idle loop** (the "thinking" sound),
+  * a finite **media** lane (music, recordings, generated sounds),
   * a **speech** channel (TTS replies, verbal acknowledgements) that plays
-    *over* the ambient bed, automatically **ducking** the ambient gain down
+    *over* media and the ambient bed, automatically **ducking** their gain down
     while speech is active and restoring it when speech ends — the smooth
     Grok-voice-mode feel, instead of stop-and-swap.
 
@@ -173,10 +174,13 @@ class VoiceMixer(discord.AudioSource):
         duck_gain: float = 0.06,
         speech_gain: float = 1.0,
         duck_release_ms: int = 400,
+        media_duck_gain: float = 0.2,
     ):
         self._lock = threading.Lock()
         self._ambient: Optional[MixerChild] = None
         self._speech: List[MixerChild] = []
+        self._media: Optional[MixerChild] = None
+        self._media_duck_gain = float(media_duck_gain)
         self._ambient_gain = float(ambient_gain)
         self._duck_gain = float(duck_gain)
         self._speech_gain = float(speech_gain)
@@ -196,6 +200,8 @@ class VoiceMixer(discord.AudioSource):
     def set_ambient(self, pcm: Optional[bytes], *, gain: Optional[float] = None) -> None:
         """Install (or clear, with ``pcm=None``) the looping ambient bed."""
         with self._lock:
+            if self._closed:
+                return
             if gain is not None:
                 self._ambient_gain = float(gain)
             if not pcm:
@@ -209,6 +215,29 @@ class VoiceMixer(discord.AudioSource):
     def _effective_ambient_gain(self) -> float:
         return self._duck_gain if self._speech_active else self._ambient_gain
 
+    # Finite media is neither speech nor a looping/replacement ambient bed.
+    def play_media(self, pcm: bytes) -> None:
+        with self._lock:
+            if not self._closed and pcm:
+                self._media = MixerChild("media", pcm)
+
+    @property
+    def media_active(self) -> bool:
+        with self._lock:
+            return self._media is not None
+
+    def stop_media(self) -> None:
+        with self._lock:
+            self._media = None
+
+    def stop_all(self) -> None:
+        """Clear all lanes atomically while keeping the transport alive."""
+        with self._lock:
+            self._media = self._ambient = None
+            self._speech.clear()
+            self._speech_active = False
+            self._duck_release_left = 0
+
     # ------------------------------------------------------------------
     # Speech (TTS replies, verbal acks) layered over the ambient bed
     # ------------------------------------------------------------------
@@ -219,6 +248,8 @@ class VoiceMixer(discord.AudioSource):
         if not pcm:
             return
         with self._lock:
+            if self._closed:
+                return
             child = MixerChild(
                 "speech", pcm, loop=False,
                 gain=self._speech_gain if gain is None else float(gain),
@@ -276,17 +307,23 @@ class VoiceMixer(discord.AudioSource):
                 if not self._speech and self._speech_active:
                     self._begin_duck_release_locked()
 
-            # Ambient bed — ramp gain back up during duck-release.
+            # Advance release once per frame, even without an ambient bed.
+            release = 0.0 if self._speech_active else 1.0
+            if self._duck_release_left > 0 and not self._speech_active:
+                self._duck_release_left -= 1
+                release = 1.0 - self._duck_release_left / self._duck_release_frames
+
+            if self._media is not None:
+                self._media.gain = self._media_duck_gain + (1.0 - self._media_duck_gain) * release
+                media = self._media.read_frame()
+                if media is None:
+                    self._media = None
+                else:
+                    acc = media if acc is None else acc + media
+
+            # Ambient bed — use the same release envelope, its own gain range.
             if self._ambient is not None:
-                if self._duck_release_left > 0 and not self._speech_active:
-                    self._duck_release_left -= 1
-                    frac = 1.0 - (self._duck_release_left / self._duck_release_frames)
-                    self._ambient.gain = (
-                        self._duck_gain
-                        + (self._ambient_gain - self._duck_gain) * frac
-                    )
-                elif not self._speech_active and self._duck_release_left == 0:
-                    self._ambient.gain = self._ambient_gain
+                self._ambient.gain = self._duck_gain + (self._ambient_gain - self._duck_gain) * release
                 amb = self._ambient.read_frame()
                 if amb is not None:
                     acc = amb if acc is None else acc + amb
@@ -301,7 +338,10 @@ class VoiceMixer(discord.AudioSource):
         with self._lock:
             self._closed = True
             self._ambient = None
+            self._media = None
             self._speech.clear()
+            self._speech_active = False
+            self._duck_release_left = 0
 
 
 # ----------------------------------------------------------------------

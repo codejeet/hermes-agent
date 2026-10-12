@@ -132,7 +132,13 @@ async def control(adapter, guild_id, action, *, media=None, epoch=None, context=
         states = adapter._voice_audio_tool_states = {}
     current = states.get(guild_id)
     if action == 'status':
-        return {'success': True, 'status': current['status'] if current else 'idle',
+        status = current['status'] if current else 'idle'
+        if current and status in {'queued', 'playing'}:
+            if adapter.voice_audio_generation(guild_id) != current['epoch']:
+                status = 'interrupted'
+            elif callable(getattr(type(adapter), 'voice_mixer_active', None)) and adapter.voice_mixer_active(guild_id):
+                status = 'playing' if adapter.is_voice_media_active(guild_id) else 'queued'
+        return {'success': True, 'status': status,
                 'duration_seconds': current.get('duration') if current else None}
     if action == 'stop':
         result = adapter.stop_voice_audio(guild_id)
@@ -148,12 +154,12 @@ async def control(adapter, guild_id, action, *, media=None, epoch=None, context=
     if adapter.voice_audio_generation(guild_id) != epoch:
         _dispose(media)
         return {'success': False, 'status': 'interrupted'}
-    # Replace only our previous media request. The shared adapter serializes
-    # this file with speech; a spoken stop invalidates both through its epoch.
+    # One tool media request at a time; it can overlap TTS on the mixer.
+    # A spoken stop invalidates both lanes through the shared epoch.
     if current and current.get('task') and not current['task'].done():
         _dispose(media)
         return {'success': False, 'status': current['status'], 'error': 'An audio file is already active. Stop it before playing another.'}
-    record = {'status': 'queued', 'duration': media.duration}
+    record = {'status': 'queued', 'duration': media.duration, 'epoch': epoch}
     states[guild_id] = record
 
     async def playback():
@@ -241,7 +247,8 @@ VOICE_AUDIO_SCHEMA = {
         'HTML pages/YouTube pages/playlists are not audio files: use an authorized download/extraction first. '
         'To generate audio on the fly, use text_to_speech (speech), a music/sound-generation tool, '
         'or create a WAV with terminal, then pass its file path here. '
-        'Playback runs in the background so conversation continues. Spoken stop/be quiet/shut up interrupts '
+        'Playback runs in the background so conversation continues; with the voice mixer, media lowers '
+        'under spoken replies and returns to full volume afterwards. Spoken stop/be quiet/shut up interrupts '
         'both audio and speech. Only report scheduled/playing/finished as returned, never claim the user heard it. '
         'Do not play private recordings into a shared call without authorization. '
         'Bot and requesting user must already share the voice channel (/voice join). '

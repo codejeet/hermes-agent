@@ -465,12 +465,15 @@ class VoiceDirectorMixin:
         event.text = text
         if wake:
             state["suppressed"] = False
-        # An addressed question is a barge-in, not a clip queued behind the
-        # remainder of a long song/readback. Cut foreground audio before the
-        # model call; unrelated room speech above never gets this privilege.
+        # An addressed question may interrupt speech, but must not stop media
+        # that should continue underneath our reply. With media active, leave
+        # speech serialization/ducking to the mixer; explicit controls above
+        # still invalidate every lane. Legacy adapters retain their behavior.
         # A literal request to KEEP playing is not a conversational barge-in.
         keep_playing = re.match(r"^(?:please\s+)?(?:do not|don['’]?t|never)\s+(?:stop|mute|be quiet|shut up)\b", text, re.I)
-        if adapter.is_voice_audio_active(guild_id) and not keep_playing:
+        media_active = (callable(getattr(type(adapter), "is_voice_media_active", None))
+                        and adapter.is_voice_media_active(guild_id))
+        if adapter.is_voice_audio_active(guild_id) and not keep_playing and not media_active:
             adapter.stop_voice_audio(guild_id)
         try:
             window = float(config.get("followup_window_seconds", 20))

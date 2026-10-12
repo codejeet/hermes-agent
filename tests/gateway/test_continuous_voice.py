@@ -137,14 +137,15 @@ async def test_media_stop_clears_current_and_queued_audio(monkeypatch):
     monkeypatch.setattr(vm, 'decode_to_pcm', lambda p: bytes(vm.FRAME_SIZE * 10))
     first = asyncio.create_task(a.play_voice_audio(111, 'first.wav'))
     for _ in range(100):
-        if mx.speech_active:
+        if mx.media_active:
             break
         await asyncio.sleep(.001)
-    assert mx.speech_active
+    assert mx.media_active
     second = asyncio.create_task(a.play_voice_audio(111, 'queued.wav'))
     await asyncio.sleep(0)
     a.stop_voice_audio(111)
     assert not mx.speech_active
+    assert not mx.media_active
     assert await asyncio.wait_for(asyncio.gather(first, second), 1) == [False, False]
     assert mx.read() == vm.SILENCE_FRAME
 
@@ -161,6 +162,32 @@ async def test_less_obvious_control_during_playback_needs_no_wake(voice_config, 
     classify.assert_awaited_once()
     route.assert_not_awaited()
     a.stop_voice_audio.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_addressed_question_keeps_media_playing(voice_config, monkeypatch):
+    r, _ = setup_vc()
+    a = _make_adapter()
+    a._voice_clients[111] = MagicMock()
+    a._voice_text_channels = {111: 123}
+    a._client.get_channel.return_value = None
+    mixer = vm.VoiceMixer()
+    a._send_with_retry = AsyncMock()
+    a._voice_mixers[111] = mixer
+    mixer.play_media(bytes(vm.FRAME_SIZE * 10))
+    # Use the real adapter so the public activity API cannot hide the lane.
+    from gateway.config import Platform
+    r.adapters[Platform.DISCORD] = a
+    route = AsyncMock(return_value=VoiceRoute('direct', 'Hello', False, ''))
+    monkeypatch.setattr('gateway.voice_director.VoiceDirector.route', route)
+    before = a.voice_audio_generation(111)
+    await r._handle_voice_channel_input(111, 42, 'computer how are you')
+    route.assert_awaited_once()
+    assert mixer.media_active
+    assert a.voice_audio_generation(111) == before
+    await asyncio.gather(*r._background_tasks)
+    await r._handle_voice_channel_input(111, 42, 'stop')
+    assert not mixer.media_active
 
 
 @pytest.mark.asyncio

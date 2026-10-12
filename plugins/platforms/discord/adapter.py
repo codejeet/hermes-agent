@@ -4362,9 +4362,13 @@ class DiscordAdapter(BasePlatformAdapter):
     def is_voice_audio_active(self, guild_id: int) -> bool:
         mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
         if mixer is not None:
-            return bool(mixer.speech_active)
+            return bool(mixer.speech_active or mixer.media_active)
         vc = self._voice_clients.get(guild_id)
         return bool(vc and vc.is_playing())
+
+    def is_voice_media_active(self, guild_id: int) -> bool:
+        mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
+        return bool(mixer is not None and mixer.media_active)
 
     def stop_voice_audio(self, guild_id: int, *, mute: bool = False) -> None:
         """Event-loop API: stop ALL foreground audio and invalidate queued decodes.
@@ -4380,8 +4384,7 @@ class DiscordAdapter(BasePlatformAdapter):
             self._voice_audio_muted.add(guild_id)
         mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
         if mixer is not None:
-            mixer.stop_speech()
-            mixer.set_ambient(None)
+            mixer.stop_all()
         else:
             vc = self._voice_clients.get(guild_id)
             if vc:
@@ -4393,13 +4396,19 @@ class DiscordAdapter(BasePlatformAdapter):
     async def play_voice_audio(
         self, guild_id: int, file_path: str, *, is_current: Optional[Callable[[], bool]] = None,
     ) -> bool:
-        """Play TTS, found audio or generated audio through one interruptible lane."""
-        return await self.play_in_voice_channel(guild_id, file_path, is_current=is_current)
+        """Play a finite media clip independently of TTS on the mixer."""
+        return await self._play_voice_lane(guild_id, file_path, media=True, is_current=is_current)
 
     async def play_in_voice_channel(
         self, guild_id: int, audio_path: str, *, is_current: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Serialize spoken clips per guild without blocking the voice receiver."""
+        return await self._play_voice_lane(guild_id, audio_path, is_current=is_current)
+
+    async def _play_voice_lane(
+        self, guild_id: int, audio_path: str, *, media: bool = False,
+        is_current: Optional[Callable[[], bool]] = None,
+    ) -> bool:
         from gateway.voice_director import current_voice_output_guard
         inherited = current_voice_output_guard()
         generation = self.voice_audio_generation(guild_id)
@@ -4408,20 +4417,25 @@ class DiscordAdapter(BasePlatformAdapter):
                     and guild_id not in getattr(self, "_voice_audio_muted", set())
                     and (is_current is None or is_current())
                     and (inherited is None or inherited()))
-        locks = getattr(self, "_voice_speech_locks", None)
+        # Without the mixer there is only one transport source. Retain shared
+        # serialization in that legacy mode; never start a competing player.
+        lock_name = "_voice_media_locks" if media and self.voice_mixer_active(guild_id) else "_voice_speech_locks"
+        locks = getattr(self, lock_name, None)
         if locks is None:
-            locks = self._voice_speech_locks = {}
+            locks = {}
+            setattr(self, lock_name, locks)
         lock = locks.setdefault(guild_id, asyncio.Lock())
         async with lock:
             if not live():
                 return False
             played = await self._play_in_voice_channel_unlocked(
-                guild_id, audio_path, is_current=live,
+                guild_id, audio_path, is_current=live, **({"media": True} if media else {}),
             )
             return bool(played and live())
 
     async def _play_in_voice_channel_unlocked(
         self, guild_id: int, audio_path: str, *, is_current: Optional[Callable[[], bool]] = None,
+        media: bool = False,
     ) -> bool:
         """Play an audio file in the connected voice channel.
 
@@ -4436,7 +4450,11 @@ class DiscordAdapter(BasePlatformAdapter):
 
         # Playback is activity. Do not let the inactivity timer disconnect the
         # bot while duration probing, decoding, or speaking; re-arm it when this
-        # attempt finishes, even if decoding/playback raises.
+        # last overlapping attempt finishes, even if decoding/playback raises.
+        if not hasattr(self, "_voice_playback_counts"):
+            self._voice_playback_counts = {}
+        counts = self._voice_playback_counts
+        counts[guild_id] = counts.get(guild_id, 0) + 1
         self._cancel_voice_timeout(guild_id)
         try:
             playback_timeout = await self._playback_timeout_for_audio(audio_path)
@@ -4454,27 +4472,34 @@ class DiscordAdapter(BasePlatformAdapter):
                 if is_current is not None and not is_current():
                     return False
                 if pcm:
-                    speech_gain = float(self._voice_fx_cfg.get("speech_gain", 1.0))
-                    mixer.play_speech(self._lead_silence_bytes() + pcm, gain=speech_gain)
-                    # Block until the speech child drains so callers serialise
-                    # replies (mirrors legacy semantics) but the ambient keeps
-                    # playing underneath the whole time.
+                    if media:
+                        mixer.play_media(pcm)
+                    else:
+                        speech_gain = float(self._voice_fx_cfg.get("speech_gain", 1.0))
+                        mixer.play_speech(self._lead_silence_bytes() + pcm, gain=speech_gain)
+                    active = lambda: mixer.media_active if media else mixer.speech_active
+                    stop = lambda: mixer.stop_media() if media else mixer.stop_speech()
+                    # Wait only for this lane; the other lane and receiver keep
+                    # advancing. Cancel/decode cleanup must not touch that lane.
                     wait_start = time.monotonic()
                     try:
-                        while mixer.speech_active:
+                        while active():
                             if is_current is not None and not is_current():
-                                mixer.stop_speech()
+                                stop()
                                 return False
                             if time.monotonic() - wait_start > playback_timeout:
-                                logger.warning("Mixer speech playback timed out after %.1fs", playback_timeout)
-                                mixer.stop_speech()
-                                break
+                                logger.warning("Mixer %s playback timed out after %.1fs", "media" if media else "speech", playback_timeout)
+                                stop()
+                                return False
                             await asyncio.sleep(0.05)
                     except asyncio.CancelledError:
-                        mixer.stop_speech()
+                        stop()
                         raise
                     return True
-                logger.warning("Mixer decode failed for %s; falling back to legacy playback", audio_path)
+                # The continuous transport never finishes by itself. Falling
+                # through would eventually stop it (and the other live lane).
+                logger.warning("Mixer decode failed for %s", audio_path)
+                return False
 
             # ── Legacy one-shot path (no mixer) ─────────────────────────
             # Receive stays live in BOTH playback modes so spoken stop works.
@@ -4545,7 +4570,10 @@ class DiscordAdapter(BasePlatformAdapter):
                 if receiver:
                     receiver.resume()
         finally:
-            self._reset_voice_timeout(guild_id)
+            counts[guild_id] -= 1
+            if not counts[guild_id]:
+                counts.pop(guild_id)
+                self._reset_voice_timeout(guild_id)
 
     async def get_user_voice_channel(self, guild_id: int, user_id: str):
         """Return the voice channel the user is currently in, or None."""
@@ -4567,6 +4595,8 @@ class DiscordAdapter(BasePlatformAdapter):
     def _reset_voice_timeout(self, guild_id: int) -> None:
         """Reset the auto-disconnect inactivity timer."""
         self._cancel_voice_timeout(guild_id)
+        if getattr(self, "_voice_playback_counts", {}).get(guild_id, 0):
+            return
         timeout = self._voice_timeout_limit()
         if timeout <= 0:
             logger.debug("Voice inactivity timeout disabled (guild=%d)", guild_id)
