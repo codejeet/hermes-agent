@@ -1556,6 +1556,7 @@ DEFAULT_CONFIG = {
         "record_key": "ctrl+b",
         # Discord fast lane: same-speaker follow-ups after a wake word.
         "followup_window_seconds": 20,
+        "prewake_history_seconds": 60,  # same-speaker late-wake recovery window
         "max_recording_seconds": 120,
         "auto_tts": False,
         "beep_enabled": True,         # Play record start/stop beeps in CLI voice mode
@@ -1966,6 +1967,13 @@ DEFAULT_CONFIG = {
         # Discord voice-channel inactivity timeout, in seconds. Set to 0 to
         # keep the bot in VC until an explicit `/voice leave` / disconnect.
         "voice_channel_inactivity_timeout_seconds": 300,
+        # Live Discord audio can use Scribe's persistent realtime WebSocket.
+        # Empty provider preserves the configured batch STT path.
+        "voice_stt": {
+            "provider": "",
+            "model_id": "scribe_v2_realtime",
+            "language_code": "",
+        },
         # Minimum seconds to wait for a VC playback before force-stopping it.
         # The adapter also probes clip duration and extends this floor by a
         # padding window, so long TTS readbacks are not cut at exactly 120s.

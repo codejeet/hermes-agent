@@ -17,6 +17,7 @@ import json
 import logging
 import math
 import os
+import queue
 import re
 import struct
 import subprocess
@@ -525,9 +526,15 @@ class VoiceReceiver:
     SAMPLE_RATE = 48000        # Discord native rate
     CHANNELS = 2               # Discord sends stereo
 
-    def __init__(self, voice_client, allowed_user_ids: set = None):
+    def __init__(self, voice_client, allowed_user_ids: set = None, *,
+                 authorize_user=None, streaming=False):
         self._vc = voice_client
         self._allowed_user_ids = allowed_user_ids or set()
+        self._authorize_user = authorize_user
+        self.streaming = streaming
+        # Bounded SocketReader-thread -> event-loop handoff; never schedule one
+        # unbounded call_soon_threadsafe callback for every received packet.
+        self.pcm_queue = queue.Queue(maxsize=250)
         self._running = False
 
         # Decryption
@@ -580,6 +587,8 @@ class VoiceReceiver:
             self._last_packet_time.clear()
             self._decoders.clear()
             self._ssrc_to_user.clear()
+            while not self.pcm_queue.empty():
+                self.pcm_queue.get_nowait()
         logger.info("VoiceReceiver stopped")
 
     def pause(self):
@@ -662,6 +671,17 @@ class VoiceReceiver:
         # Skip bot's own audio
         if ssrc == self._bot_ssrc:
             return
+
+        # Verify real SPEAKING identity before decoding or retaining any audio.
+        # Never infer a streaming speaker from a sole allowlisted room member.
+        with self._lock:
+            user_id = self._ssrc_to_user.get(ssrc, 0)
+        if self._authorize_user is not None:
+            if not user_id or not self._authorize_user(user_id):
+                return
+        elif self.streaming:
+            if not user_id or str(user_id) not in self._allowed_user_ids:
+                return
 
         # Calculate dynamic RTP header size (RFC 9335 / rtpsize mode)
         cc = first_byte & 0x0F  # CSRC count
@@ -761,7 +781,16 @@ class VoiceReceiver:
                 self._decoders[ssrc] = discord.opus.Decoder()
             pcm = self._decoders[ssrc].decode(decrypted)
             with self._lock:
-                self._buffers[ssrc].extend(pcm)
+                if not self._running:
+                    return
+                if self.streaming:
+                    try:
+                        self.pcm_queue.put_nowait((user_id, pcm))
+                    except queue.Full:
+                        # Drop newest on overload; keep the decoder thread live.
+                        pass
+                else:
+                    self._buffers[ssrc].extend(pcm)
                 self._last_packet_time[ssrc] = time.monotonic()
         except Exception as e:
             with self._lock:
@@ -1037,6 +1066,8 @@ class DiscordAdapter(BasePlatformAdapter):
         self._voice_receivers: Dict[int, VoiceReceiver] = {}  # guild_id -> VoiceReceiver
         self._voice_listen_tasks: Dict[int, asyncio.Task] = {}  # guild_id -> listen loop
         self._voice_input_callback: Optional[Callable] = None  # set by run.py
+        from hermes_cli.config import read_raw_config
+        self._voice_stt_cfg = (read_raw_config() or {}).get("discord", {}).get("voice_stt", {}) or {}
         self._on_voice_disconnect: Optional[Callable] = None  # set by run.py
         # Resolves the current voice-reply mode ("off"|"voice_only"|"all") for a
         # linked text-channel id; set by run.py. Lets the inactivity timer leave
@@ -4182,7 +4213,12 @@ class DiscordAdapter(BasePlatformAdapter):
 
             # Start voice receiver (Phase 2: listen to users)
             try:
-                receiver = VoiceReceiver(vc, allowed_user_ids=self._allowed_user_ids)
+                receiver = VoiceReceiver(
+                    vc, allowed_user_ids=self._allowed_user_ids,
+                    authorize_user=lambda uid: self._is_allowed_user(
+                        str(uid), guild=channel.guild, is_dm=False),
+                    streaming=bool(getattr(self, "_voice_stt_cfg", {}).get("provider")),
+                )
                 receiver.start()
                 self._voice_receivers[guild_id] = receiver
                 self._voice_listen_tasks[guild_id] = asyncio.ensure_future(
@@ -4214,6 +4250,7 @@ class DiscordAdapter(BasePlatformAdapter):
             listen_task = self._voice_listen_tasks.pop(guild_id, None)
             if listen_task:
                 listen_task.cancel()
+                await asyncio.gather(listen_task, return_exceptions=True)
 
             guild = self._client.get_guild(guild_id) if self._client is not None else None
             for user_id, pcm_data in pending_inputs:
@@ -4590,6 +4627,9 @@ class DiscordAdapter(BasePlatformAdapter):
         receiver = self._voice_receivers.get(guild_id)
         if not receiver:
             return
+        if getattr(self, "_voice_stt_cfg", {}).get("provider"):
+            await self._voice_realtime_loop(guild_id, receiver)
+            return
         last_keepalive = time.monotonic()
         try:
             while receiver._running:
@@ -4639,6 +4679,133 @@ class DiscordAdapter(BasePlatformAdapter):
             pass
         except Exception as e:
             logger.error("Voice listen loop error: %s", e, exc_info=True)
+
+    async def _voice_stt_notice(self, guild_id: int, message: str):
+        """Operational notice only; never expose provider payloads or transcripts."""
+        logger.warning("Discord voice STT guild=%s: %s", guild_id, message)
+        channel_id = self._voice_text_channels.get(guild_id)
+        if channel_id is not None:
+            try:
+                await self.send(chat_id=str(channel_id), content=message)
+            except Exception:
+                logger.warning("Could not deliver Discord voice STT operational notice")
+
+    async def _deliver_realtime_transcript(self, guild_id, user_id, transcript, epoch, receiver):
+        if self._voice_receivers.get(guild_id) is not receiver or not receiver._running:
+            return
+        guild = self._client.get_guild(guild_id) if self._client else None
+        if not self._is_allowed_user(str(user_id), guild=guild, is_dm=False):
+            return
+        owner = getattr(self._voice_input_callback, "__self__", None)
+        control_epoch = getattr(owner, "_voice_control_epoch", None)
+        if callable(control_epoch) and control_epoch(guild_id) != epoch:
+            from gateway.voice_director import split_wake_word, obvious_voice_control
+            if not obvious_voice_control(split_wake_word(transcript)[1]):
+                # Stale input must not restart sound/work, but recognized words
+                # still belong in the user's transcript after authorization.
+                observer = getattr(owner, "_voice_transcript_only", None)
+                if callable(observer):
+                    await observer(guild_id, user_id, transcript)
+                return
+        if self._voice_input_callback:
+            self._reset_voice_timeout(guild_id)
+            await self._voice_input_callback(guild_id=guild_id, user_id=user_id, transcript=transcript)
+
+    async def _voice_realtime_loop(self, guild_id: int, receiver):
+        """Drain continuous RTP PCM independently of routing, work, and playback."""
+        cfg = self._voice_stt_cfg
+        streams = {}
+        retiring = set()
+        last_audio = {}
+        last_notice = -float("inf")
+        last_keepalive = time.monotonic()
+        tasks = getattr(self, "_voice_input_tasks", None)
+        if tasks is None:
+            tasks = self._voice_input_tasks = {}
+        pending = tasks.setdefault(guild_id, set())
+
+        def schedule(coro):
+            if len(pending) >= 16:
+                coro.close()
+                logger.warning("Discord realtime transcript backlog full guild=%s", guild_id)
+                return
+            task = asyncio.create_task(coro)
+            pending.add(task)
+            def done(completed):
+                pending.discard(completed)
+                if not completed.cancelled() and completed.exception() is not None:
+                    logger.warning("Discord realtime transcript delivery failed guild=%s", guild_id)
+            task.add_done_callback(done)
+
+        def error(message):
+            nonlocal last_notice
+            now = time.monotonic()
+            if now - last_notice >= 60:
+                last_notice = now
+                schedule(self._voice_stt_notice(guild_id, message))
+
+        try:
+            if cfg.get("provider") != "elevenlabs_realtime":
+                raise ValueError("Unsupported realtime provider")
+            try:
+                from .voice_stt import ScribeRealtimeStream
+            except ImportError:
+                from voice_stt import ScribeRealtimeStream
+            key = os.getenv("ELEVENLABS_API_KEY", "")
+            if not key or cfg.get("model_id", "scribe_v2_realtime") != "scribe_v2_realtime":
+                raise ValueError("Invalid Scribe realtime configuration")
+            while receiver._running and self._voice_receivers.get(guild_id) is receiver:
+                guild = self._client.get_guild(guild_id) if self._client else None
+                now = time.monotonic()
+                # Idle sessions cost provider minutes; reconnect lazily on new
+                # speech. Also immediately close a revoked speaker's session.
+                for uid in list(streams):
+                    if now - last_audio[uid] > 60 or not self._is_allowed_user(str(uid), guild=guild, is_dm=False):
+                        cleanup = asyncio.create_task(streams.pop(uid).close())
+                        retiring.add(cleanup)
+                        cleanup.add_done_callback(retiring.discard)
+                        last_audio.pop(uid, None)
+                for _ in range(250):
+                    try:
+                        user_id, pcm = receiver.pcm_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if not self._is_allowed_user(str(user_id), guild=guild, is_dm=False):
+                        continue
+                    if user_id not in streams:
+                        if len(streams) + len(retiring) >= 16:
+                            error("Discord realtime speaker limit reached; some audio is being dropped.")
+                            continue
+                        stream = ScribeRealtimeStream(
+                            api_key=key, model_id=cfg.get("model_id", "scribe_v2_realtime"),
+                            language_code=cfg.get("language_code"),
+                            on_commit=lambda text, epoch, uid=user_id: schedule(
+                                self._deliver_realtime_transcript(guild_id, uid, text, epoch, receiver)),
+                            on_error=error,
+                        )
+                        streams[user_id] = stream
+                        stream.start()
+                    owner = getattr(self._voice_input_callback, "__self__", None)
+                    control_epoch = getattr(owner, "_voice_control_epoch", None)
+                    epoch = control_epoch(guild_id) if callable(control_epoch) else None
+                    streams[user_id].feed(pcm, epoch=epoch)
+                    last_audio[user_id] = now
+                    self._reset_voice_timeout(guild_id)
+                if now - last_keepalive >= self._KEEPALIVE_INTERVAL:
+                    last_keepalive = now
+                    try:
+                        vc = self._voice_clients.get(guild_id)
+                        if vc and vc.is_connected():
+                            vc._connection.send_packet(b'\xf8\xff\xfe')
+                    except Exception:
+                        pass
+                await asyncio.sleep(.02)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await self._voice_stt_notice(guild_id, "ElevenLabs realtime transcription unavailable. Check the voice STT configuration and API key; no local fallback is active.")
+        finally:
+            await asyncio.gather(*retiring, *(stream.close() for stream in streams.values()), return_exceptions=True)
 
     async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes):
         """Convert PCM -> WAV -> STT -> callback."""

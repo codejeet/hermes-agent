@@ -8,14 +8,22 @@ ambient/ack effects disabled if not wanted.
 
 ## Talking to Hermes
 
-- Start with **computer**, **AI**, **thrembo**, **thrombo**, **frog**, or **pepe**.
+- Activate with **computer**, **AI**, **thrembo**, **thrombo**, **frog**, or **pepe**.
   Common variants (`trembo`, `trombo`, `thrembow`, `thrombow`, `peppy`) also match.
   A leading "hey", "ok", or "okay" is allowed. Matching is word-boundary aware.
 - Once engaged, a short same-speaker follow-up window allows ordinary conversation
   without repeating the wake word. `voice.followup_window_seconds` defaults to 20.
-- Unaddressed room speech is transcribed locally but does not go to an LLM. During
-  playback, a small control-only classification can identify indirect requests
-  to stop. This is transcript keyword gating, not a hardware wake-word detector.
+- Every authorized speaker's finalized transcript appears in the linked text
+  channel, even before activation or while output is muted. Mentions cannot ping.
+- Activation works before, within, or after the request: "Find vegan restaurants,
+  computer, near the beach." A standalone "computer" can recover the previous
+  unaddressed request. The same-speaker/channel/profile buffer keeps at most 60
+  seconds (`voice.prewake_history_seconds`), 24 utterances, and 12,000 characters.
+  Consumed requests and cleared/stopped requests are not replayed. Follow-up
+  speech after activation uses the ordinary same-speaker follow-up window.
+- Unaddressed speech uses the selected STT provider but does not go to a general
+  LLM. During playback, a small control-only classification can identify indirect
+  requests to stop. This is transcript gating, not acoustic wake-word detection.
 - Say **stop**, **be quiet**, **shut up**, **stop talking**, or **stop the audio**
   to stop output. These obvious commands do not need the model or a wake word.
 - **Mute** is persistent; **unmute** restores output. Stopping/muting sound does
@@ -28,6 +36,44 @@ ambient/ack effects disabled if not wanted.
 Stop latency includes end-of-utterance detection and STT; this does not promise
 sample-level acoustic barge-in. Ordinary background speech must not continually
 cut off the assistant or launch expensive work.
+
+## ElevenLabs Scribe v2 Realtime
+
+```yaml
+discord:
+  voice_stt:
+    provider: elevenlabs_realtime
+    model_id: scribe_v2_realtime
+    language_code: en
+```
+
+Uses `ELEVENLABS_API_KEY` internally and a persistent provider WebSocket for each
+verified speaker. Discord's 48 kHz stereo PCM is downmixed into streaming 48 kHz
+mono chunks. Provider VAD commits trigger transcripts; partial hypotheses do not
+start repeated work. Streaming stays active during outgoing audio. Missing keys
+or provider errors are reported, not silently switched to local batch Whisper.
+This config applies to live Discord calls; ordinary uploaded voice attachments
+still use the global `stt` settings. Listening sends authorized audio to ElevenLabs
+and incurs that provider's transcription usage; wake gating only saves LLM calls.
+
+## Check-ins and steering
+
+Ask "What have you learned so far?", "What are you working on?", or "Any blockers?"
+The fast loop receives bounded public commentary, current tool activity, explicit
+findings, blockers and results for work belonging to the same verified requester,
+channel/thread and profile. It does not start another research job just to check
+progress. Completed work is retained for a bounded recent-check-in window.
+
+Say "For the pricing comparison, focus on annual plans instead" to steer that
+existing work. If multiple requests could match, Hermes asks by task name. An
+accepted correction is queued for the next safe step, not a claim that an in-flight
+operation has already changed course. Finished work cannot receive new steering.
+The same normal agent, permissions, approvals and writer isolation remain in use.
+
+All narration uses **one first-person voice**: "I've checked monthly prices; I'm
+checking annual plans next." Public progress updates and findings are collected;
+private reasoning fields and arbitrary raw tool/file logs are not copied to the
+fast model. Lack of a published finding is reported honestly, never inferred.
 
 ## First-class `voice_audio` tool
 
@@ -75,8 +121,9 @@ ffprobe and Discord PCM decoding, test real fast-model routing/classification,
 and test local STT on a spoken stop command. Socket-free mixer tests prove the
 playback/control path, not a human hearing it over Discord.
 
-Use the supported `hermes gateway restart` lifecycle. From within an active
-chat this can queue a graceful after-turn restart; do not claim the new code is
-loaded until the gateway PID/start time changes. Rejoin the voice channel after
+Use `/restart` or the supported `hermes gateway restart` lifecycle from an external
+shell. The in-gateway terminal guard can block self-restart; do not bypass it with
+signals or detached service commands. Do not claim the new code is loaded until
+the gateway PID/start time changes. Rejoin the voice channel after
 restart. Live acceptance: start an audio file, tell Hermes to stop mid-file,
 start a research request, then ask an unrelated question before research ends.

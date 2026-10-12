@@ -5322,7 +5322,21 @@ class TurnRunner:
                 _conversation_kwargs["moa_config"] = ctx.moa_config
             if _persist_user_timestamp_override is not None:
                 _conversation_kwargs["persist_user_timestamp"] = _persist_user_timestamp_override
-            result = agent.run_conversation(_api_run_message, **_conversation_kwargs)
+            # Observe only explicitly registered voice-job keys. Keep the real
+            # agent, approval context and isolated session writer unchanged.
+            _voice_registry = getattr(self._runner, "_voice_job_registry", None)
+            if _voice_registry is not None and ctx.source.user_id:
+                from gateway.voice_jobs import VoiceJobOwner
+                _voice_owner = VoiceJobOwner.from_source(
+                    ctx.source,
+                    profile=str(self._runner._resolve_profile_home_for_source(ctx.source)),
+                )
+                result = _voice_registry.run_conversation(
+                    _voice_owner, ctx.session_key, agent, _api_run_message,
+                    **_conversation_kwargs,
+                )
+            else:
+                result = agent.run_conversation(_api_run_message, **_conversation_kwargs)
         finally:
             unregister_gateway_notify(_approval_session_key)
             # Cancel any pending clarify entries so blocked agent
@@ -19002,7 +19016,7 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
         return False
 
     async def _handle_voice_channel_input(
-        self, guild_id: int, user_id: int, transcript: str
+        self, guild_id: int, user_id: int, transcript: str, *, transcript_only: bool = False
     ):
         """Handle transcribed voice from a user in a voice channel.
 
@@ -19060,8 +19074,13 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
             channel_prompt=channel_prompt,
         )
 
-        # Fast/control lane is before duplicate suppression and chat echo:
-        # repeated "stop" must still work, unaddressed room speech stays private.
+        # Echo all authorized final speech, including pre-wake and muted input.
+        # A slow Discord send must never block immediate audio controls.
+        import copy as _voice_copy
+        self._voice_spawn(self._voice_echo_transcript(_voice_copy.copy(event), guild_id))
+        if transcript_only:
+            return
+        # Repeated stop remains actionable; publication is separate.
         if await self._voice_channel_director(event, guild_id):
             return
 
@@ -19073,15 +19092,6 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
                 transcript[:100],
             )
             return
-
-        # Show transcript in text channel (after auth, with mention sanitization)
-        try:
-            channel = adapter._client.get_channel(text_ch_id)
-            if channel:
-                safe_text = transcript[:2000].replace("@everyone", "@\u200beveryone").replace("@here", "@\u200bhere")
-                await channel.send(f"**[Voice]** <@{user_id}>: {safe_text}")
-        except Exception:
-            pass
 
         await adapter.handle_message(event)
 
