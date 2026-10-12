@@ -4379,8 +4379,9 @@ class TurnRunner:
             if _plat_streaming is None
             else bool(_plat_streaming)
         )
-        _want_stream_deltas = _streaming_enabled
-        _want_interim_messages = ctx.interim_assistant_messages_enabled
+        _voice_job = ":voice-job:" in (ctx.session_key or "")
+        _want_stream_deltas = _streaming_enabled and not _voice_job
+        _want_interim_messages = ctx.interim_assistant_messages_enabled and not _voice_job
         _want_interim_consumer = _want_interim_messages
         if _want_stream_deltas or _want_interim_consumer:
             try:
@@ -19037,24 +19038,6 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)
             return
 
-        if self._is_duplicate_voice_transcript(guild_id, user_id, transcript):
-            logger.info(
-                "Suppressing duplicate voice transcript for guild=%s user=%s: %s",
-                guild_id,
-                user_id,
-                transcript[:100],
-            )
-            return
-
-        # Show transcript in text channel (after auth, with mention sanitization)
-        try:
-            channel = adapter._client.get_channel(text_ch_id)
-            if channel:
-                safe_text = transcript[:2000].replace("@everyone", "@\u200beveryone").replace("@here", "@\u200bhere")
-                await channel.send(f"**[Voice]** <@{user_id}>: {safe_text}")
-        except Exception:
-            pass
-
         # Build a synthetic MessageEvent and feed through the normal pipeline
         # Use SimpleNamespace as raw_message so _get_guild_id() can extract
         # guild_id and _send_voice_reply() plays audio in the voice channel.
@@ -19076,6 +19059,29 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
             raw_message=SimpleNamespace(guild_id=guild_id, guild=None),
             channel_prompt=channel_prompt,
         )
+
+        # Fast/control lane is before duplicate suppression and chat echo:
+        # repeated "stop" must still work, unaddressed room speech stays private.
+        if await self._voice_channel_director(event, guild_id):
+            return
+
+        if self._is_duplicate_voice_transcript(guild_id, user_id, transcript):
+            logger.info(
+                "Suppressing duplicate voice transcript for guild=%s user=%s: %s",
+                guild_id,
+                user_id,
+                transcript[:100],
+            )
+            return
+
+        # Show transcript in text channel (after auth, with mention sanitization)
+        try:
+            channel = adapter._client.get_channel(text_ch_id)
+            if channel:
+                safe_text = transcript[:2000].replace("@everyone", "@\u200beveryone").replace("@here", "@\u200bhere")
+                await channel.send(f"**[Voice]** <@{user_id}>: {safe_text}")
+        except Exception:
+            pass
 
         await adapter.handle_message(event)
 
@@ -19164,6 +19170,15 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
         audio_path = None
         actual_path = None
         live = getattr(event, "_hermes_voice_live", None)
+        # Capture the audio epoch BEFORE synthesis, including normal/non-director
+        # TTS. A stop during synthesis must not become a fresh playback request.
+        voice_adapter = self._adapter_for_source(event.source)
+        voice_guild = self._get_guild_id(event)
+        if voice_guild and callable(getattr(type(voice_adapter), "voice_audio_generation", None)):
+            audio_epoch = voice_adapter.voice_audio_generation(voice_guild)
+            previous_live = live
+            live = lambda: (audio_epoch == voice_adapter.voice_audio_generation(voice_guild)
+                            and (not callable(previous_live) or previous_live()))
         if callable(live) and not live():
             return False
         try:

@@ -529,7 +529,10 @@ class TestVoiceChannelCommands:
     _handle_voice_channel_input on the GatewayRunner."""
 
     @pytest.fixture
-    def runner(self, tmp_path):
+    def runner(self, tmp_path, monkeypatch):
+        # These exercise the legacy opt-out path; never read operator config
+        # or accidentally call a live router. Continuous VC has its own suite.
+        monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {})
         return _make_runner(tmp_path)
 
     def _make_discord_event(self, text="/voice channel", chat_id="123",
@@ -622,6 +625,7 @@ class TestVoiceChannelCommands:
         mock_adapter._client = MagicMock()
         mock_adapter._client.get_channel = MagicMock(return_value=mock_channel)
         mock_adapter.handle_message = AsyncMock()
+        mock_adapter._resolve_channel_prompt = MagicMock(return_value=None)
         runner.adapters[Platform.DISCORD] = mock_adapter
         await runner._handle_voice_channel_input(111, 42, "Hello from VC")
         mock_adapter.handle_message.assert_called_once()
@@ -670,6 +674,7 @@ class TestVoiceChannelCommands:
         mock_adapter._client = MagicMock()
         mock_adapter._client.get_channel = MagicMock(return_value=mock_channel)
         mock_adapter.handle_message = AsyncMock()
+        mock_adapter._resolve_channel_prompt = MagicMock(return_value=None)
         runner.adapters[Platform.DISCORD] = mock_adapter
 
         await runner._handle_voice_channel_input(111, 42, "Hello from VC")

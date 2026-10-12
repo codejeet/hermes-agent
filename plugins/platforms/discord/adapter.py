@@ -521,7 +521,7 @@ class VoiceReceiver:
     """
 
     SILENCE_THRESHOLD = 1.5    # seconds of silence → end of utterance
-    MIN_SPEECH_DURATION = 0.5  # minimum seconds to process (skip noise)
+    MIN_SPEECH_DURATION = 0.18  # retain short commands ("stop", "mute"); skip clicks
     SAMPLE_RATE = 48000        # Discord native rate
     CHANNELS = 2               # Discord sends stereo
 
@@ -4091,6 +4091,15 @@ class DiscordAdapter(BasePlatformAdapter):
             phrases = self._voice_fx_cfg.get("ack_phrases") or ["One moment."]
             phrase = random.choice(phrases)
 
+        from gateway.voice_director import current_voice_output_guard
+        guard = current_voice_output_guard()
+        generation = self.voice_audio_generation(guild_id)
+        def live():
+            return (generation == self.voice_audio_generation(guild_id)
+                    and guild_id not in getattr(self, "_voice_audio_muted", set())
+                    and (guard is None or guard()))
+        if not live():
+            return False
         # Synthesise the ack via the configured TTS provider, then layer it.
         import uuid as _uuid
         audio_path = os.path.join(
@@ -4112,7 +4121,7 @@ class DiscordAdapter(BasePlatformAdapter):
             except ImportError:
                 from .voice_mixer import decode_to_pcm
             pcm = await asyncio.to_thread(decode_to_pcm, actual)
-            if not pcm:
+            if not pcm or not live():
                 return False
             mixer.play_speech(
                 self._lead_silence_bytes() + pcm,
@@ -4211,6 +4220,14 @@ class DiscordAdapter(BasePlatformAdapter):
                 if self._is_allowed_user(str(user_id), guild=guild, is_dm=False):
                     await self._process_voice_input(guild_id, user_id, pcm_data)
 
+            # Invalidate pending decode/TTS and stop foreground clips before
+            # disconnect. In-flight STT callbacks must not address a later join.
+            self.stop_voice_audio(guild_id)
+            pending_tasks = getattr(self, "_voice_input_tasks", {}).pop(guild_id, set())
+            for pending_task in pending_tasks:
+                pending_task.cancel()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
             # Tear down the mixer (stops the continuous outgoing stream).
             if getattr(self, "_voice_mixers", None) is not None:
                 self._voice_mixers.pop(guild_id, None)
@@ -4229,21 +4246,69 @@ class DiscordAdapter(BasePlatformAdapter):
             self._voice_text_channels.pop(guild_id, None)
             self._voice_sources.pop(guild_id, None)
 
+    def voice_audio_generation(self, guild_id: int) -> int:
+        return getattr(self, "_voice_audio_generations", {}).get(guild_id, 0)
+
+    def is_voice_audio_active(self, guild_id: int) -> bool:
+        mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
+        if mixer is not None:
+            return bool(mixer.speech_active)
+        vc = self._voice_clients.get(guild_id)
+        return bool(vc and vc.is_playing())
+
+    def stop_voice_audio(self, guild_id: int, *, mute: bool = False) -> None:
+        """Event-loop API: stop ALL foreground audio and invalidate queued decodes.
+
+        Does not disconnect, pause reception, or cancel a research job.
+        """
+        if not hasattr(self, "_voice_audio_generations"):
+            self._voice_audio_generations = {}
+        self._voice_audio_generations[guild_id] = self.voice_audio_generation(guild_id) + 1
+        if not hasattr(self, "_voice_audio_muted"):
+            self._voice_audio_muted = set()
+        if mute:
+            self._voice_audio_muted.add(guild_id)
+        mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
+        if mixer is not None:
+            mixer.stop_speech()
+            mixer.set_ambient(None)
+        else:
+            vc = self._voice_clients.get(guild_id)
+            if vc:
+                vc.stop()
+
+    def resume_voice_audio(self, guild_id: int) -> None:
+        getattr(self, "_voice_audio_muted", set()).discard(guild_id)
+
+    async def play_voice_audio(
+        self, guild_id: int, file_path: str, *, is_current: Optional[Callable[[], bool]] = None,
+    ) -> bool:
+        """Play TTS, found audio or generated audio through one interruptible lane."""
+        return await self.play_in_voice_channel(guild_id, file_path, is_current=is_current)
+
     async def play_in_voice_channel(
         self, guild_id: int, audio_path: str, *, is_current: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Serialize spoken clips per guild without blocking the voice receiver."""
+        from gateway.voice_director import current_voice_output_guard
+        inherited = current_voice_output_guard()
+        generation = self.voice_audio_generation(guild_id)
+        def live():
+            return (generation == self.voice_audio_generation(guild_id)
+                    and guild_id not in getattr(self, "_voice_audio_muted", set())
+                    and (is_current is None or is_current())
+                    and (inherited is None or inherited()))
         locks = getattr(self, "_voice_speech_locks", None)
         if locks is None:
             locks = self._voice_speech_locks = {}
         lock = locks.setdefault(guild_id, asyncio.Lock())
         async with lock:
-            # A queued quick reply can become stale while a job's final plays.
-            if is_current is not None and not is_current():
+            if not live():
                 return False
-            return await self._play_in_voice_channel_unlocked(
-                guild_id, audio_path, is_current=is_current,
+            played = await self._play_in_voice_channel_unlocked(
+                guild_id, audio_path, is_current=live,
             )
+            return bool(played and live())
 
     async def _play_in_voice_channel_unlocked(
         self, guild_id: int, audio_path: str, *, is_current: Optional[Callable[[], bool]] = None,
@@ -4302,10 +4367,9 @@ class DiscordAdapter(BasePlatformAdapter):
                 logger.warning("Mixer decode failed for %s; falling back to legacy playback", audio_path)
 
             # ── Legacy one-shot path (no mixer) ─────────────────────────
-            # Pause voice receiver while playing (echo prevention)
+            # Receive stays live in BOTH playback modes so spoken stop works.
+            # Discord excludes our own SSRC; acoustic echo is the client's AEC.
             receiver = self._voice_receivers.get(guild_id)
-            if receiver:
-                receiver.pause()
 
             try:
                 # Wait for current playback to finish (with timeout)
@@ -4560,7 +4624,17 @@ class DiscordAdapter(BasePlatformAdapter):
                     # listener isn't disconnected mid-conversation (this also
                     # covers voice-on text-only sessions that never play audio).
                     self._reset_voice_timeout(guild_id)
-                    await self._process_voice_input(guild_id, user_id, pcm_data)
+                    tasks = getattr(self, "_voice_input_tasks", None)
+                    if tasks is None:
+                        tasks = self._voice_input_tasks = {}
+                    pending = tasks.setdefault(guild_id, set())
+                    # Bound STT work; never await routing/jobs/playback here.
+                    if len(pending) >= 16:
+                        logger.warning("Voice transcription backlog full guild=%s", guild_id)
+                        continue
+                    task = asyncio.create_task(self._process_voice_input(guild_id, user_id, pcm_data))
+                    pending.add(task)
+                    task.add_done_callback(pending.discard)
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -4569,6 +4643,9 @@ class DiscordAdapter(BasePlatformAdapter):
     async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes):
         """Convert PCM -> WAV -> STT -> callback."""
         from tools.voice_mode import is_whisper_hallucination
+        owner = getattr(self._voice_input_callback, "__self__", None)
+        control_epoch = getattr(owner, "_voice_control_epoch", None)
+        admitted_epoch = control_epoch(guild_id) if callable(control_epoch) else None
 
         tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
         wav_path = tmp_f.name
@@ -4582,8 +4659,22 @@ class DiscordAdapter(BasePlatformAdapter):
             if not result.get("success"):
                 return
             transcript = result.get("transcript", "").strip()
-            if not transcript or is_whisper_hallucination(transcript):
+            if not transcript:
                 return
+            if callable(control_epoch) and control_epoch(guild_id) != admitted_epoch:
+                # Older STT may finish AFTER a newer stop. It must not wake the
+                # bot back up; explicit controls remain usable in either order.
+                from gateway.voice_director import split_wake_word, obvious_voice_control
+                if not obvious_voice_control(split_wake_word(transcript)[1]):
+                    return
+            if is_whisper_hallucination(transcript):
+                owner = getattr(self._voice_input_callback, "__self__", None)
+                followup = getattr(owner, "_voice_social_followup", None)
+                # "Thanks"/"okay" can be silence hallucinations, but dropping
+                # them inside an addressed conversation kills natural replies.
+                social = transcript.lower().strip(" .!?,") in {"thanks", "thank you", "okay", "ok", "bye"}
+                if not (social and callable(followup) and followup(guild_id, user_id)):
+                    return
 
             logger.info("Voice input from user %d: %s", user_id, transcript[:100])
 

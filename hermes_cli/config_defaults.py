@@ -1554,6 +1554,8 @@ DEFAULT_CONFIG = {
 
     "voice": {
         "record_key": "ctrl+b",
+        # Discord fast lane: same-speaker follow-ups after a wake word.
+        "followup_window_seconds": 20,
         "max_recording_seconds": 120,
         "auto_tts": False,
         "beep_enabled": True,         # Play record start/stop beeps in CLI voice mode

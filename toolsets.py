@@ -305,8 +305,8 @@ TOOLSETS = {
     },
 
     "discord": {
-        "description": "Discord read and participate tools (fetch messages, search members, create threads)",
-        "tools": ["discord"],
+        "description": "Discord participation and interruptible voice-channel audio playback",
+        "tools": ["discord", "voice_audio"],
         "includes": [],
     },
 
@@ -487,6 +487,7 @@ TOOLSETS = {
         "tools": _HERMES_CORE_TOOLS + [
             "discord",
             "discord_admin",
+            "voice_audio",
         ],
         "includes": []
     },
