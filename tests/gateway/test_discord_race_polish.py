@@ -58,13 +58,19 @@ async def test_concurrent_joins_do_not_double_connect():
     channel = MagicMock()
     channel.id = 111
     channel.guild.id = 42
-    channel.connect = lambda: slow_connect(channel)
+    # The production adapter captures SPEAKING identity during the handshake
+    # by supplying cls=IdentityVoiceClient (already required before room grants).
+    channel.connect = lambda **_kwargs: slow_connect(channel)
 
     from plugins.platforms.discord import adapter as discord_mod
+    def discard_listen_loop(coro):
+        coro.close()
+        return asyncio.create_task(asyncio.sleep(0))
+
     with patch.object(discord_mod, "VoiceReceiver",
                       MagicMock(return_value=MagicMock(start=lambda: None))):
         with patch.object(discord_mod.asyncio, "ensure_future",
-                          lambda _c: asyncio.create_task(asyncio.sleep(0))):
+                          discard_listen_loop):
             t1 = asyncio.create_task(adapter.join_voice_channel(channel))
             t2 = asyncio.create_task(adapter.join_voice_channel(channel))
             await asyncio.sleep(0.05)

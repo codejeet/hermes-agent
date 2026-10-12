@@ -18886,6 +18886,8 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
 
     async def _handle_voice_channel_join(self, event: MessageEvent) -> str:
         """Join the user's current Discord voice channel."""
+        if not self._is_user_authorized(event.source):
+            return "Only approved users can invite me to a voice channel."
         adapter = self._adapter_for_source(event.source)
         if not hasattr(adapter, "join_voice_channel"):
             return "Voice channels are not supported on this platform."
@@ -18914,7 +18916,9 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
             )
 
         try:
-            success = await adapter.join_voice_channel(voice_channel)
+            success = await adapter.join_voice_channel(voice_channel,
+                invited_by=event.source.user_id,
+                text_channel_id=int(event.source.chat_id), source=event.source.to_dict())
         except Exception as e:
             logger.warning("Failed to join voice channel: %s", e)
             adapter._voice_input_callback = None
@@ -18935,7 +18939,7 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
             self._set_adapter_auto_tts_enabled(adapter, event.source.chat_id, enabled=True)
             return (
                 f"Joined voice channel **{voice_channel.name}**.\n"
-                f"I'll speak my replies and listen to you. Use /voice leave to disconnect."
+                f"I'll listen to everyone here and post transcripts in this linked chat. Use /voice leave to disconnect."
             )
         # Join failed — clear callback
         adapter._voice_input_callback = None
@@ -19047,10 +19051,18 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
                 chat_type="channel",
             )
 
-        # Check authorization before processing voice input
-        if not self._is_user_authorized(source):
+        approved = user_id > 0 and self._is_user_authorized(source)
+        room_check = getattr(adapter, "voice_room_is_open", None)
+        participant_check = getattr(adapter, "is_voice_participant_allowed", None)
+        receiver = None if approved else getattr(adapter, "_voice_receivers", {}).get(guild_id)
+        room_guest = (not approved and receiver is not None
+                      and callable(room_check) and room_check(guild_id) is True
+                      and callable(participant_check) and participant_check(guild_id, user_id) is True)
+        if not approved and not room_guest:
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)
             return
+        if user_id < 0:
+            source.user_name = f"Guest speaker {abs(user_id)}"
 
         # Build a synthetic MessageEvent and feed through the normal pipeline
         # Use SimpleNamespace as raw_message so _get_guild_id() can extract
@@ -19071,8 +19083,18 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
             text=transcript,
             message_type=MessageType.VOICE,
             raw_message=SimpleNamespace(guild_id=guild_id, guild=None),
-            channel_prompt=channel_prompt,
+            channel_prompt=None if room_guest else channel_prompt,
         )
+        if room_guest:
+            # This capability is created only by the live receiver callback, not
+            # by typed chat or user-controlled message metadata. Bind its lifetime
+            # to this receiver so a reconnect cannot revive old guest output.
+            event._hermes_voice_room_guest = True
+            event._hermes_voice_room_scope = self._voice_guest_scope(guild_id, receiver)
+            event._hermes_voice_room_current = lambda: (
+                getattr(adapter, "_voice_receivers", {}).get(guild_id) is receiver
+                and room_check(guild_id) is True
+                and participant_check(guild_id, user_id) is True)
 
         # Echo all authorized final speech, including pre-wake and muted input.
         # A slow Discord send must never block immediate audio controls.
@@ -19082,6 +19104,9 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
             return
         # Repeated stop remains actionable; publication is separate.
         if await self._voice_channel_director(event, guild_id):
+            return
+        if room_guest:
+            # Open room conversation does not grant owner tools or text-chat access.
             return
 
         if self._is_duplicate_voice_transcript(guild_id, user_id, transcript):

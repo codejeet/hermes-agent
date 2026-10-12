@@ -389,8 +389,8 @@ class TestFullVoiceFlow:
         assert user_id == 42
         assert len(pcm_data) > 0
 
-    def test_utterance_with_ssrc_automap(self):
-        """No SPEAKING event → auto-map sole allowed user → utterance processed."""
+    def test_invited_utterance_without_ssrc_mapping_stays_anonymous(self):
+        """No SPEAKING event → invited room processes anonymous speech."""
         key = _make_secret_key()
         members = [
             SimpleNamespace(id=9999, name="Bot"),
@@ -399,6 +399,7 @@ class TestFullVoiceFlow:
         receiver = _make_voice_receiver(
             key, allowed_user_ids={"42"}, members=members
         )
+        receiver.allow_unknown_speakers = True
         # No map_ssrc call — simulating missing SPEAKING event
 
         for seq in range(1, 30):
@@ -411,7 +412,8 @@ class TestFullVoiceFlow:
 
         completed = receiver.check_silence()
         assert len(completed) == 1
-        assert completed[0][0] == 42  # auto-mapped to sole allowed user
+        assert completed[0][0] < 0
+        assert receiver._ssrc_to_user == {}
 
     def test_pause_blocks_during_playback(self):
         """Pause receiver → packets ignored → resume → packets accepted."""
@@ -563,8 +565,8 @@ class TestAuthFiltering:
         completed = receiver.check_silence()
         assert len(completed) == 0
 
-    def test_empty_allowlist_allows_all(self):
-        """Empty allowed_user_ids means no restriction."""
+    def test_empty_allowlist_does_not_invent_speaker_identity(self):
+        """Missing SPEAKING identity never inherits the sole room member."""
         key = _make_secret_key()
         members = [
             SimpleNamespace(id=9999, name="Bot"),
@@ -582,9 +584,8 @@ class TestAuthFiltering:
 
         receiver._last_packet_time[100] = time.monotonic() - 3.0
         completed = receiver.check_silence()
-        # Auto-mapped to sole non-bot member
-        assert len(completed) == 1
-        assert completed[0][0] == 42
+        assert completed == []
+        assert receiver._ssrc_to_user == {}
 
 
 class TestRejoinFlow:
@@ -632,8 +633,8 @@ class TestRejoinFlow:
         assert len(completed) == 1
         assert completed[0][0] == 42
 
-    def test_rejoin_without_speaking_event_automap(self):
-        """Rejoin without SPEAKING event — auto-map sole allowed user."""
+    def test_rejoin_without_speaking_event_never_infers_owner(self):
+        """Rejoin without SPEAKING must not fabricate an allowlisted identity."""
         key = _make_secret_key()
         members = [
             SimpleNamespace(id=9999, name="Bot"),
@@ -661,8 +662,8 @@ class TestRejoinFlow:
 
         receiver2._last_packet_time[300] = time.monotonic() - 3.0
         completed = receiver2.check_silence()
-        assert len(completed) == 1
-        assert completed[0][0] == 42
+        assert completed == []
+        assert receiver2._ssrc_to_user == {}
 
 
 class TestMultiGuildIsolation:

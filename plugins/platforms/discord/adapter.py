@@ -13,6 +13,7 @@ import asyncio
 import datetime as dt
 import hashlib
 import inspect
+import itertools
 import json
 import logging
 import math
@@ -525,13 +526,16 @@ class VoiceReceiver:
     MIN_SPEECH_DURATION = 0.18  # retain short commands ("stop", "mute"); skip clicks
     SAMPLE_RATE = 48000        # Discord native rate
     CHANNELS = 2               # Discord sends stereo
+    _anonymous_connections = itertools.count(1)
 
     def __init__(self, voice_client, allowed_user_ids: set = None, *,
-                 authorize_user=None, streaming=False):
+                 authorize_user=None, streaming=False, allow_unknown_speakers=False):
         self._vc = voice_client
         self._allowed_user_ids = allowed_user_ids or set()
         self._authorize_user = authorize_user
         self.streaming = streaming
+        self.allow_unknown_speakers = allow_unknown_speakers
+        self._anonymous_namespace = next(self._anonymous_connections)
         # Bounded SocketReader-thread -> event-loop handoff; never schedule one
         # unbounded call_soon_threadsafe callback for every received packet.
         self.pcm_queue = queue.Queue(maxsize=250)
@@ -558,6 +562,8 @@ class VoiceReceiver:
 
         # Debug logging counter (instance-level to avoid cross-instance races)
         self._packet_debug_count = 0
+        self._speaking_hook = None
+        self._original_speaking_hook = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -579,9 +585,18 @@ class VoiceReceiver:
         """Stop listening and clean up."""
         self._running = False
         try:
-            self._vc._connection.remove_socket_listener(self._on_packet)
+            conn = self._vc._connection
+            conn.remove_socket_listener(self._on_packet)
+            if self._speaking_hook is not None:
+                if conn.hook is self._speaking_hook:
+                    conn.hook = self._original_speaking_hook
+                ws = getattr(conn, "ws", None)
+                if getattr(ws, "_hook", None) is self._speaking_hook:
+                    ws._hook = self._original_speaking_hook
         except Exception:
             pass
+        self._speaking_hook = None
+        self._original_speaking_hook = None
         with self._lock:
             self._buffers.clear()
             self._last_packet_time.clear()
@@ -636,6 +651,8 @@ class VoiceReceiver:
                     receiver_self.map_ssrc(int(ssrc), int(user_id))
 
         # Set on connection state (for future reconnects)
+        self._original_speaking_hook = original_hook
+        self._speaking_hook = wrapped_hook
         conn.hook = wrapped_hook
         # Set on the current live websocket (for immediate effect)
         try:
@@ -654,13 +671,8 @@ class VoiceReceiver:
         if not self._running or self._paused:
             return
 
-        # Log first few raw packets for debugging
+        # Only structural diagnostics; never log packet/audio bytes.
         self._packet_debug_count += 1
-        if self._packet_debug_count <= 5:
-            logger.debug(
-                "Raw UDP packet: len=%d, first_bytes=%s",
-                len(data), data[:4].hex() if len(data) >= 4 else "short",
-            )
 
         if len(data) < 16:
             return
@@ -680,15 +692,18 @@ class VoiceReceiver:
         if ssrc == self._bot_ssrc:
             return
 
-        # Verify real SPEAKING identity before decoding or retaining any audio.
-        # Never infer a streaming speaker from a sole allowlisted room member.
+        # An invited room may admit anonymous audio, never an inferred owner.
+        # Keep real identity separate: DAVE needs a verified Discord user ID.
         with self._lock:
-            user_id = self._ssrc_to_user.get(ssrc, 0)
+            known_user_id = self._ssrc_to_user.get(ssrc, 0)
+        user_id = known_user_id
+        if not user_id and self.allow_unknown_speakers:
+            user_id = self._anonymous_user_id(ssrc)
         if self._authorize_user is not None:
             if not user_id or not self._authorize_user(user_id):
                 return
         elif self.streaming:
-            if not user_id or str(user_id) not in self._allowed_user_ids:
+            if not user_id or (not self.allow_unknown_speakers and str(user_id) not in self._allowed_user_ids):
                 return
 
         # Calculate dynamic RTP header size (RFC 9335 / rtpsize mode)
@@ -765,13 +780,11 @@ class VoiceReceiver:
 
         # --- DAVE E2EE decrypt ---
         if self._dave_session:
-            with self._lock:
-                user_id = self._ssrc_to_user.get(ssrc, 0)
-            if user_id:
+            if known_user_id:
                 try:
                     import davey
                     decrypted = self._dave_session.decrypt(
-                        user_id, davey.MediaType.audio, decrypted
+                        known_user_id, davey.MediaType.audio, decrypted
                     )
                 except Exception as e:
                     # Unencrypted passthrough — use NaCl-decrypted data as-is
@@ -781,7 +794,7 @@ class VoiceReceiver:
                         return
             # If SSRC unknown (no SPEAKING event yet), skip DAVE and try
             # Opus decode directly — audio may be in passthrough mode.
-            # Buffer will get a user_id when SPEAKING event arrives later.
+            # Encrypted audio may fail decode; never forge a DAVE identity.
 
         # --- Opus decode -> PCM ---
         try:
@@ -814,31 +827,13 @@ class VoiceReceiver:
     # Silence detection
     # ------------------------------------------------------------------
 
-    def _infer_user_for_ssrc(self, ssrc: int) -> int:
-        """Try to infer user_id for an unmapped SSRC.
+    def _anonymous_user_id(self, ssrc: int) -> int:
+        """Ephemeral negative ID, unique across this process's connections/SSRCs.
 
-        When the bot rejoins a voice channel, Discord may not resend
-        SPEAKING events for users already speaking.  If exactly one
-        allowed user is in the channel, map the SSRC to them.
+        Never put this in the verified SPEAKING map or pass it to DAVE.
+        Adding one keeps SSRC zero anonymous too.
         """
-        try:
-            channel = self._vc.channel
-            if not channel:
-                return 0
-            bot_id = self._vc.user.id if self._vc.user else 0
-            allowed = self._allowed_user_ids
-            candidates = [
-                m.id for m in channel.members
-                if m.id != bot_id and (not allowed or str(m.id) in allowed)
-            ]
-            if len(candidates) == 1:
-                uid = candidates[0]
-                self._ssrc_to_user[ssrc] = uid
-                logger.info("Auto-mapped ssrc=%d -> user=%d (sole allowed member)", ssrc, uid)
-                return uid
-        except Exception:
-            pass
-        return 0
+        return -((self._anonymous_namespace << 32) | ssrc) - 1
 
     def check_silence(self) -> list:
         """Return list of (user_id, pcm_bytes) for completed utterances."""
@@ -858,10 +853,9 @@ class VoiceReceiver:
 
                 if silence_duration >= self.SILENCE_THRESHOLD and buf_duration >= self.MIN_SPEECH_DURATION:
                     user_id = ssrc_user_map.get(ssrc, 0)
-                    if not user_id:
-                        # SSRC not mapped (SPEAKING event missing after bot rejoin).
-                        # Infer from allowed users in the voice channel.
-                        user_id = self._infer_user_for_ssrc(ssrc)
+                    if not user_id and self.allow_unknown_speakers:
+                        user_id = self._anonymous_user_id(ssrc)
+
                     if user_id:
                         completed.append((user_id, bytes(buf)))
                     self._buffers[ssrc] = bytearray()
@@ -884,8 +878,9 @@ class VoiceReceiver:
                 buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
                 if buf_duration >= self.MIN_SPEECH_DURATION:
                     user_id = ssrc_user_map.get(ssrc, 0)
-                    if not user_id:
-                        user_id = self._infer_user_for_ssrc(ssrc)
+                    if not user_id and self.allow_unknown_speakers:
+                        user_id = self._anonymous_user_id(ssrc)
+
                     if user_id:
                         completed.append((user_id, bytes(buf)))
                 self._buffers.pop(ssrc, None)
@@ -4184,7 +4179,42 @@ class DiscordAdapter(BasePlatformAdapter):
         mixers = getattr(self, "_voice_mixers", None)
         return bool(mixers) and mixers.get(guild_id) is not None
 
-    async def join_voice_channel(self, channel, *, text_channel_id: int = None, source: dict = None) -> bool:
+    def voice_room_is_open(self, guild_id: int) -> bool:
+        """An invitation grants only its current live receiver/client/channel."""
+        grant = getattr(self, "_voice_room_grants", {}).get(guild_id)
+        if grant is None:
+            return False
+        _inviter, vc, receiver, channel_id = grant
+        return bool(
+            getattr(self, "_voice_clients", {}).get(guild_id) is vc
+            and getattr(self, "_voice_receivers", {}).get(guild_id) is receiver
+            and receiver._vc is vc and receiver._running
+            and vc.is_connected()
+            and getattr(vc.channel, "id", None) == channel_id
+        )
+
+    def is_voice_participant_allowed(self, guild_id: int, user_id: int) -> bool:
+        """Voice-only admission; a room invitation never changes text auth."""
+        if self.voice_room_is_open(guild_id):
+            return True
+        client = getattr(self, "_client", None)
+        guild = client.get_guild(guild_id) if client is not None else None
+        return self._is_allowed_user(str(user_id), guild=guild, is_dm=False)
+
+    def _set_voice_room_invitation(self, guild_id, channel, vc, invited_by):
+        """Called only after a checked invitation and successful join/move."""
+        if not hasattr(self, "_voice_room_grants"):
+            self._voice_room_grants = {}
+        self._voice_room_grants.pop(guild_id, None)
+        receiver = self._voice_receivers.get(guild_id)
+        if receiver is not None:
+            receiver.allow_unknown_speakers = False
+            if invited_by is not None and receiver._vc is vc and receiver._running:
+                self._voice_room_grants[guild_id] = (str(invited_by), vc, receiver, channel.id)
+                receiver.allow_unknown_speakers = True
+
+    async def join_voice_channel(self, channel, *, text_channel_id: int = None,
+                                 source: dict = None, invited_by: str = None) -> bool:
         """Join a Discord voice channel. Returns True on success.
 
         When ``text_channel_id`` is provided, the binding is stored so
@@ -4192,27 +4222,48 @@ class DiscordAdapter(BasePlatformAdapter):
         (``_voice_text_channels``) without requiring `/voice join`.
         This supports automatic/programmatic voice joins where the
         command flow that normally establishes the binding is absent.
+
+        ``invited_by`` must be an approved user in this guild. Only a
+        successful invitation opens the current room to guest conversation;
+        programmatic joins without it retain restricted admission.
         """
         if not self._client or not DISCORD_AVAILABLE:
             return False
         guild_id = channel.guild.id
 
         async with self._voice_locks.setdefault(guild_id, asyncio.Lock()):
+            if invited_by is not None and not self._is_allowed_user(
+                str(invited_by), guild=channel.guild, is_dm=False
+            ):
+                return False
             # Already connected in this guild?
             existing = self._voice_clients.get(guild_id)
-            if existing and existing.is_connected():
-                if existing.channel.id == channel.id:
-                    self._reset_voice_timeout(guild_id)
-                    return True
-                await existing.move_to(channel)
+            moving = existing is not None and existing.is_connected()
+            if moving and existing.channel.id == channel.id:
+                if invited_by is not None:
+                    self._set_voice_room_invitation(guild_id, channel, existing, invited_by)
                 self._reset_voice_timeout(guild_id)
                 return True
 
-            try:
-                from .voice_identity import IdentityVoiceClient
-            except ImportError:
-                from voice_identity import IdentityVoiceClient
-            vc = await channel.connect(cls=IdentityVoiceClient)
+            # Reconnects/moves retire the old receiver so its PCM and late
+            # transcripts cannot borrow an invitation for the next room.
+            self._set_voice_room_invitation(guild_id, channel, existing, None)
+            old_receiver = self._voice_receivers.pop(guild_id, None)
+            if old_receiver is not None:
+                old_receiver.stop()
+            old_task = self._voice_listen_tasks.pop(guild_id, None)
+            if old_task is not None:
+                old_task.cancel()
+                await asyncio.gather(old_task, return_exceptions=True)
+            if moving:
+                await existing.move_to(channel)
+                vc = existing
+            else:
+                try:
+                    from .voice_identity import IdentityVoiceClient
+                except ImportError:
+                    from voice_identity import IdentityVoiceClient
+                vc = await channel.connect(cls=IdentityVoiceClient)
             self._voice_clients[guild_id] = vc
             self._reset_voice_timeout(guild_id)
 
@@ -4227,22 +4278,32 @@ class DiscordAdapter(BasePlatformAdapter):
             try:
                 receiver = VoiceReceiver(
                     vc, allowed_user_ids=self._allowed_user_ids,
-                    authorize_user=lambda uid: self._is_allowed_user(
-                        str(uid), guild=channel.guild, is_dm=False),
+                    authorize_user=lambda uid: (
+                        self._voice_receivers.get(guild_id) is receiver
+                        and self._voice_clients.get(guild_id) is vc
+                        and self.is_voice_participant_allowed(guild_id, uid)
+                    ),
                     streaming=bool(getattr(self, "_voice_stt_cfg", {}).get("provider")),
                 )
-                receiver.start()
                 self._voice_receivers[guild_id] = receiver
+                receiver.start()
+                self._set_voice_room_invitation(guild_id, channel, vc, invited_by)
                 self._voice_listen_tasks[guild_id] = asyncio.ensure_future(
                     self._voice_listen_loop(guild_id)
                 )
             except Exception as e:
+                getattr(self, "_voice_room_grants", {}).pop(guild_id, None)
+                receiver = self._voice_receivers.pop(guild_id, None)
+                if receiver is not None:
+                    receiver.stop()
                 logger.warning("Voice receiver failed to start: %s", e)
 
             # Phase 3: install the continuous mixer (ambient bed + ducked
             # speech).  Best-effort — if it fails we fall back to the legacy
             # one-shot FFmpegPCMAudio playback path in play_in_voice_channel.
-            if getattr(self, "_voice_fx_cfg", {}).get("enabled"):
+            if getattr(self, "_voice_fx_cfg", {}).get("enabled") and not (
+                moving and self.voice_mixer_active(guild_id)
+            ):
                 try:
                     await self._install_voice_mixer(guild_id, vc)
                 except Exception as e:
@@ -4253,6 +4314,7 @@ class DiscordAdapter(BasePlatformAdapter):
     async def leave_voice_channel(self, guild_id: int) -> None:
         """Disconnect from the voice channel in a guild."""
         async with self._voice_locks.setdefault(guild_id, asyncio.Lock()):
+            getattr(self, "_voice_room_grants", {}).pop(guild_id, None)
             # Stop voice receiver first
             receiver = self._voice_receivers.pop(guild_id, None)
             pending_inputs = []
@@ -4264,9 +4326,8 @@ class DiscordAdapter(BasePlatformAdapter):
                 listen_task.cancel()
                 await asyncio.gather(listen_task, return_exceptions=True)
 
-            guild = self._client.get_guild(guild_id) if self._client is not None else None
             for user_id, pcm_data in pending_inputs:
-                if self._is_allowed_user(str(user_id), guild=guild, is_dm=False):
+                if self.is_voice_participant_allowed(guild_id, user_id):
                     await self._process_voice_input(guild_id, user_id, pcm_data)
 
             # Invalidate pending decode/TTS and stop foreground clips before
@@ -4660,16 +4721,8 @@ class DiscordAdapter(BasePlatformAdapter):
                         pass
 
                 completed = receiver.check_silence()
-                # Voice inputs always originate from a specific guild
-                # (guild_id is in scope). Pass it so role checks are
-                # guild-scoped and not cross-guild.
-                _vc_guild = self._client.get_guild(guild_id) if self._client is not None else None
                 for user_id, pcm_data in completed:
-                    if not self._is_allowed_user(
-                        str(user_id),
-                        guild=_vc_guild,
-                        is_dm=False,
-                    ):
+                    if not self.is_voice_participant_allowed(guild_id, user_id):
                         continue
                     # A user speaking to the bot is activity too — not just the
                     # bot's own playback. Reset the inactivity timer so an active
@@ -4705,8 +4758,7 @@ class DiscordAdapter(BasePlatformAdapter):
     async def _deliver_realtime_transcript(self, guild_id, user_id, transcript, epoch, receiver):
         if self._voice_receivers.get(guild_id) is not receiver or not receiver._running:
             return
-        guild = self._client.get_guild(guild_id) if self._client else None
-        if not self._is_allowed_user(str(user_id), guild=guild, is_dm=False):
+        if not self.is_voice_participant_allowed(guild_id, user_id):
             return
         owner = getattr(self._voice_input_callback, "__self__", None)
         control_epoch = getattr(owner, "_voice_control_epoch", None)
@@ -4767,12 +4819,11 @@ class DiscordAdapter(BasePlatformAdapter):
             if not key or cfg.get("model_id", "scribe_v2_realtime") != "scribe_v2_realtime":
                 raise ValueError("Invalid Scribe realtime configuration")
             while receiver._running and self._voice_receivers.get(guild_id) is receiver:
-                guild = self._client.get_guild(guild_id) if self._client else None
                 now = time.monotonic()
                 # Idle sessions cost provider minutes; reconnect lazily on new
                 # speech. Also immediately close a revoked speaker's session.
                 for uid in list(streams):
-                    if now - last_audio[uid] > 60 or not self._is_allowed_user(str(uid), guild=guild, is_dm=False):
+                    if now - last_audio[uid] > 60 or not self.is_voice_participant_allowed(guild_id, uid):
                         cleanup = asyncio.create_task(streams.pop(uid).close())
                         retiring.add(cleanup)
                         cleanup.add_done_callback(retiring.discard)
@@ -4782,7 +4833,7 @@ class DiscordAdapter(BasePlatformAdapter):
                         user_id, pcm = receiver.pcm_queue.get_nowait()
                     except queue.Empty:
                         break
-                    if not self._is_allowed_user(str(user_id), guild=guild, is_dm=False):
+                    if not self.is_voice_participant_allowed(guild_id, user_id):
                         continue
                     if user_id not in streams:
                         if len(streams) + len(retiring) >= 16:
@@ -4821,6 +4872,18 @@ class DiscordAdapter(BasePlatformAdapter):
 
     async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes):
         """Convert PCM -> WAV -> STT -> callback."""
+        receiver = getattr(self, "_voice_receivers", {}).get(guild_id)
+
+        def admitted():
+            return (
+                (receiver is None or (
+                    self._voice_receivers.get(guild_id) is receiver and receiver._running
+                ))
+                and self.is_voice_participant_allowed(guild_id, user_id)
+            )
+
+        if not admitted():
+            return
         from tools.voice_mode import is_whisper_hallucination
         owner = getattr(self._voice_input_callback, "__self__", None)
         control_epoch = getattr(owner, "_voice_control_epoch", None)
@@ -4831,11 +4894,13 @@ class DiscordAdapter(BasePlatformAdapter):
         tmp_f.close()
         try:
             await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
+            if not admitted():
+                return
 
             from tools.transcription_tools import transcribe_audio
             result = await asyncio.to_thread(transcribe_audio, wav_path)
 
-            if not result.get("success"):
+            if not admitted() or not result.get("success"):
                 return
             transcript = result.get("transcript", "").strip()
             if not transcript:

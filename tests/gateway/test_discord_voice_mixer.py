@@ -76,6 +76,8 @@ def _make_adapter(fx_cfg=None):
     adapter.platform = Platform.DISCORD
     adapter.config = config
     adapter._client = MagicMock()
+    # Voice STT now rechecks admission internally, even for direct test calls.
+    adapter._allowed_user_ids = {"42"}
     adapter._voice_clients = {}
     adapter._voice_locks = {}
     adapter._voice_text_channels = {}

@@ -912,7 +912,7 @@ class TestDiscordVoiceChannelMethods:
         adapter = self._make_adapter()
         callback = AsyncMock()
         adapter._voice_input_callback = callback
-        adapter._allowed_user_ids = set()
+        adapter._allowed_user_ids = {"42"}
 
         pcm_data = b"\x00" * 96000
 
@@ -1596,25 +1596,27 @@ class TestVoiceReception:
         assert len(completed) == 1
         assert completed[0][0] == 42
 
-    # -- SSRC auto-mapping --
+    # -- Anonymous invited-room identity --
 
 
-    def test_automap_persists_across_calls(self):
-        """Auto-mapped SSRC stays mapped for subsequent checks."""
+    def test_anonymous_ssrc_stays_anonymous_across_calls(self):
+        """An invited room never maps anonymous speech to the sole owner."""
         members = [
             SimpleNamespace(id=9999, name="Bot"),
             SimpleNamespace(id=42, name="Alice"),
         ]
         receiver = self._make_receiver(allowed_ids={"42"}, members=members)
+        receiver.allow_unknown_speakers = True
         receiver.start()
         self._fill_buffer(receiver, 100)
-        receiver.check_silence()
-        assert receiver._ssrc_to_user[100] == 42
-        # Second utterance — should use cached mapping
+        anonymous_id = receiver.check_silence()[0][0]
+        assert anonymous_id < 0
+        assert receiver._ssrc_to_user == {}
+        # Second utterance keeps the connection-local anonymous identity.
         self._fill_buffer(receiver, 100)
         completed = receiver.check_silence()
         assert len(completed) == 1
-        assert completed[0][0] == 42
+        assert completed[0][0] == anonymous_id
 
     # -- Stale buffer cleanup --
 

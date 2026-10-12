@@ -6,6 +6,25 @@ selects the full tool-using worker. Existing voice-message attachments retain th
 normal gateway turn path. The continuous Discord mixer should be enabled, with
 ambient/ack effects disabled if not wanted.
 
+## Invited voice rooms
+
+Only approved users may summon a join. A successful `/voice join` opens listening
+and conversation to everyone in that call; typed chat and slash commands retain
+the existing allowlist. Every participant's finalized speech is posted in the
+linked chat. The join confirmation announces this behavior.
+
+Speaker identification starts before the Discord connection handshake, so the
+initial SPEAKING announcement is not lost. Unmapped audio in an invited room is
+accepted under a connection-local guest identifier, never attributed to the host.
+Encrypted audio still requires the provider's real identity/key information to
+decode; relaxing the allowlist cannot manufacture missing encryption metadata.
+
+Guests get fast, tool-free conversation with isolated in-call history and stop /
+mute controls. They do not inherit the host's private history, accounts, jobs or
+tool permissions. Approved speakers retain their normal work capabilities.
+Disconnect/reconnect revokes the previous room grant and guest context.
+Programmatic joins without an explicit approved inviter retain restricted intake.
+
 ## Talking to Hermes
 
 - Activate with **computer**, **AI**, **thrembo**, **thrombo**, **frog**, or **pepe**.
