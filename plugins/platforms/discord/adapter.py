@@ -615,17 +615,25 @@ class VoiceReceiver:
         """
         original_hook = conn.hook
         receiver_self = self
+        # Events received during connect() must survive until the decoder starts.
+        early_mapping = getattr(conn, '_hermes_speaker_map', None)
+        if isinstance(early_mapping, dict):
+            with self._lock:
+                self._ssrc_to_user = early_mapping.copy()
 
         async def wrapped_hook(ws, msg):
-            if isinstance(msg, dict) and msg.get("op") == 5:
+            if original_hook:
+                await original_hook(ws, msg)
+            if isinstance(early_mapping, dict):
+                with receiver_self._lock:
+                    receiver_self._ssrc_to_user = early_mapping.copy()
+            elif isinstance(msg, dict) and msg.get("op") == 5:
                 data = msg.get("d", {})
                 ssrc = data.get("ssrc")
                 user_id = data.get("user_id")
                 if ssrc and user_id:
                     logger.info("SPEAKING event: ssrc=%d -> user=%s", ssrc, user_id)
                     receiver_self.map_ssrc(int(ssrc), int(user_id))
-            if original_hook:
-                await original_hook(ws, msg)
 
         # Set on connection state (for future reconnects)
         conn.hook = wrapped_hook
@@ -4200,7 +4208,11 @@ class DiscordAdapter(BasePlatformAdapter):
                 self._reset_voice_timeout(guild_id)
                 return True
 
-            vc = await channel.connect()
+            try:
+                from .voice_identity import IdentityVoiceClient
+            except ImportError:
+                from voice_identity import IdentityVoiceClient
+            vc = await channel.connect(cls=IdentityVoiceClient)
             self._voice_clients[guild_id] = vc
             self._reset_voice_timeout(guild_id)
 
