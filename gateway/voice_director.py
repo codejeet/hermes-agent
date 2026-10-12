@@ -220,7 +220,7 @@ class VoiceDirector:
         logger.info("Voice director attempted stage=%s model=%s", stage, self.config.get("model"))
         try:
             effort = self.config.get("reasoning_effort", "minimal")
-            if effort not in ("low", "minimal"):
+            if effort not in ("low", "minimal", "medium"):
                 effort = "minimal"
             result = await asyncio.wait_for(asyncio.to_thread(
                 call_llm,
