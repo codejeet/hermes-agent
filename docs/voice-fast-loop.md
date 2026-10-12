@@ -185,3 +185,33 @@ signals or detached service commands. Do not claim the new code is loaded until
 the gateway PID/start time changes. Rejoin the voice channel after
 restart. Live acceptance: start an audio file, tell Hermes to stop mid-file,
 start a research request, then ask an unrelated question before research ends.
+
+
+## Live-call timeout and media-replacement recovery
+
+A fast-router failure is not a classification that a follow-up needs a new
+executor. While work is active, timed-out explicit continuation forms target
+only a single unambiguous active job; ambiguous failures ask for a retry rather
+than creating dependent work. Exact repeats of an active request report its
+existing status. Brief social replies do not need a heavy fallback. Valid
+`work` routes still run independent tasks, and valid `queue` routes still express
+real dependencies. The initial transcript delay remains zero by default.
+
+Match the fast deadline to the selected reasoning level: real Medium probes
+can exceed four seconds. The operator configuration now allows eight seconds;
+that is a maximum, not an added sleep. Stop/mute bypass this wait.
+
+`voice_audio` checks the inherited output guard and both all-audio and media
+preparation generations BEFORE changing shared state or reporting queued.
+A live-job tool stop uses `stop_voice_media`: it preserves speech and does not
+invalidate the job's own output guard. Explicit spoken stop/mute retains the
+all-audio path. Non-live tool callers preserve all-audio stop compatibility.
+Prepare and verify a replacement before stopping a working file.
+
+Job admission time travels through a ContextVar across dependency waits and
+worker/tool threads. A delayed job cannot mutate another job's media that was
+scheduled after that request arrived. It can still replace its own media; a new
+request after playback began can explicitly replace the track. Media stop fences
+queued/decoding media, and tool stop awaits old playback cleanup before returning.
+These checks do not cancel accepted research or suppress its authorized final
+text. They do not prove real microphone/speaker acceptance until restart/rejoin.

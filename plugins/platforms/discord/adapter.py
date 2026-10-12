@@ -4417,6 +4417,22 @@ class DiscordAdapter(BasePlatformAdapter):
         mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
         return bool(mixer is not None and mixer.media_active)
 
+    def voice_media_generation(self, guild_id: int) -> int:
+        return getattr(self, "_voice_media_generations", {}).get(guild_id, 0)
+
+    def stop_voice_media(self, guild_id: int) -> None:
+        """Replace/stop a file without silencing the conversation or its jobs."""
+        if not hasattr(self, "_voice_media_generations"):
+            self._voice_media_generations = {}
+        self._voice_media_generations[guild_id] = self.voice_media_generation(guild_id) + 1
+        mixer = getattr(self, "_voice_mixers", {}).get(guild_id)
+        if mixer is not None:
+            mixer.stop_media()
+        elif getattr(self, "_voice_legacy_lanes", {}).get(guild_id) == "media":
+            vc = self._voice_clients.get(guild_id)
+            if vc:
+                vc.stop()
+
     def stop_voice_audio(self, guild_id: int, *, mute: bool = False) -> None:
         """Event-loop API: stop ALL foreground audio and invalidate queued decodes.
 
@@ -4463,8 +4479,10 @@ class DiscordAdapter(BasePlatformAdapter):
         inherited = current_voice_output_guard()
         generation = self.voice_audio_generation(guild_id)
         speech_generation = self.voice_speech_generation(guild_id)
+        media_generation = self.voice_media_generation(guild_id)
         def live():
             return (generation == self.voice_audio_generation(guild_id)
+                    and (not media or media_generation == self.voice_media_generation(guild_id))
                     and (media or speech_generation == self.voice_speech_generation(guild_id))
                     and guild_id not in getattr(self, "_voice_audio_muted", set())
                     and (is_current is None or is_current())

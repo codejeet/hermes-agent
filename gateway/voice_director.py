@@ -18,6 +18,12 @@ import uuid
 logger = logging.getLogger(__name__)
 
 _VOICE_OUTPUT_GUARD = ContextVar("voice_output_guard", default=None)
+_VOICE_REQUEST_TIME = ContextVar("voice_request_time", default=None)
+
+
+def current_voice_request_time():
+    """Admission time, not eventual worker-start time; fences delayed media control."""
+    return _VOICE_REQUEST_TIME.get()
 
 
 def current_voice_output_guard():
@@ -412,6 +418,7 @@ class VoiceDirectorMixin:
             adapter.stop_voice_audio(guild_id, mute=state["muted"])
 
     async def _voice_channel_director(self, event, guild_id):
+        event._hermes_voice_requested_at = time.monotonic()
         config = self._voice_director_settings(event.source, event.message_type)
         if not config:
             return False
@@ -590,6 +597,30 @@ class VoiceDirectorMixin:
             else:
                 reply = "I don't have any work from this call in progress or retained yet."
             route = VoiceRoute("checkin", reply, False, "")
+        # A router timeout is not a decision to start dependent work. In a
+        # live call that made every qualifier a new executor, all with stale
+        # snapshots, and serialized minutes of duplicate replies/actions.
+        active = [j for j in job_evidence if j.get("status") in {"queued", "running"}]
+        normalized = " ".join(re.sub(r"[^\w]+", " ", text.lower()).split())
+        repeat = next((j for j in active if normalized ==
+                       " ".join(re.sub(r"[^\w]+", " ", j.get("request", "").lower()).split())), None)
+        if repeat and (route is None or route.response_mode in {"work", "queue"}):
+            route = VoiceRoute("checkin", "I'm already working on that request.", False, "", repeat["id"])
+        if route is None:
+            social = {"hello": "Yes?", "hi": "Hello.", "perfect": "You're welcome.",
+                      "thanks": "You're welcome.", "thank you": "You're welcome.",
+                      "okay": "Okay.", "ok": "Okay."}
+            # Narrow, explicit continuation forms only; never attach arbitrary
+            # new requests to another job just because exactly one is active.
+            continuation = re.match(
+                r"^(?:from\b|with\b|make sure\b|(?:no\s+)?(?:i meant|i said|use)\b|"
+                r"(?:no\s+)?you should be able to\b|i thought you should be able to\b)", normalized)
+            if normalized in social:
+                route = VoiceRoute("direct", social[normalized], False, "")
+            elif continuation and len(active) == 1:
+                route = VoiceRoute("steer", "", False, "", active[0]["id"])
+            elif jobs or (continuation and job_evidence):
+                route = VoiceRoute("direct", "I couldn't resolve that follow-up just now. Please try again; I haven't started another task.", False, "")
         if not event._hermes_voice_live():
             return True
         if route and route.response_mode in {"stop", "mute", "unmute"}:
@@ -643,6 +674,7 @@ class VoiceDirectorMixin:
             self._voice_spawn(self._voice_quick_reply(event, route.ack_text, text_reply=False))
         async def run_job():
             token = _VOICE_OUTPUT_GUARD.set(event._hermes_voice_live)
+            request_token = _VOICE_REQUEST_TIME.set(getattr(event, "_hermes_voice_requested_at", time.monotonic()))
             try:
                 if dependencies:
                     results = await asyncio.gather(*(asyncio.shield(t) for t in dependencies), return_exceptions=True)
@@ -663,6 +695,7 @@ class VoiceDirectorMixin:
                 return final
             finally:
                 _VOICE_OUTPUT_GUARD.reset(token)
+                _VOICE_REQUEST_TIME.reset(request_token)
         task = self._voice_spawn(run_job())
         jobs.add(task)
         task.add_done_callback(jobs.discard)

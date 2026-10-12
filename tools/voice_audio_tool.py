@@ -118,7 +118,7 @@ def _dispose(media):
         Path(media.path).unlink(missing_ok=True)
 
 
-async def control(adapter, guild_id, action, *, media=None, epoch=None, context=None):
+async def control(adapter, guild_id, action, *, media=None, epoch=None, media_epoch=None, context=None):
     # Revalidate membership after downloads and before any playback side effect.
     if context is not None:
         try:
@@ -127,10 +127,29 @@ async def control(adapter, guild_id, action, *, media=None, epoch=None, context=
         except ValueError:
             _dispose(media)
             raise
+    # Output ownership applies to destructive controls as well as playback.
+    # Read the inherited worker guard on the gateway loop, immediately before
+    # touching shared state: a stale job must not stop newer media or speech.
+    guard = None
+    if action in {'play', 'stop'}:
+        from gateway.voice_director import current_voice_output_guard
+        guard = current_voice_output_guard()
+        if ((guard is not None and not guard())
+                or (epoch is not None and adapter.voice_audio_generation(guild_id) != epoch)
+                or (media_epoch is not None and adapter.voice_media_generation(guild_id) != media_epoch)):
+            _dispose(media)
+            return {'success': False, 'status': 'interrupted'}
     states = getattr(adapter, '_voice_audio_tool_states', None)
     if states is None:
         states = adapter._voice_audio_tool_states = {}
     current = states.get(guild_id)
+    if action in {'play', 'stop'} and current is not None:
+        from gateway.voice_director import current_voice_request_time
+        requested_at = current_voice_request_time()
+        if (requested_at is not None and current.get('owner_guard') is not guard
+                and current.get('started_at', 0) > requested_at):
+            _dispose(media)
+            return {'success': False, 'status': 'interrupted'}
     if action == 'status':
         status = current['status'] if current else 'idle'
         if current and status in {'queued', 'playing'}:
@@ -141,13 +160,18 @@ async def control(adapter, guild_id, action, *, media=None, epoch=None, context=
         return {'success': True, 'status': status,
                 'duration_seconds': current.get('duration') if current else None}
     if action == 'stop':
-        result = adapter.stop_voice_audio(guild_id)
+        # Live jobs replace a file, not the entire conversation. Explicit
+        # spoken stop/mute still use the director's all-audio control.
+        stop_media = getattr(type(adapter), 'stop_voice_media', None)
+        result = (adapter.stop_voice_media(guild_id) if guard is not None and callable(stop_media)
+                  else adapter.stop_voice_audio(guild_id))
         if inspect.isawaitable(result):
             await result
         if current:
             current['status'] = 'stopped'
             if current.get('task'):
                 current['task'].cancel()
+                await asyncio.gather(current['task'], return_exceptions=True)
         return {'success': True, 'status': 'stopped'}
     if action != 'play' or media is None:
         raise ValueError('Use play with an audio source, stop, or status.')
@@ -159,7 +183,8 @@ async def control(adapter, guild_id, action, *, media=None, epoch=None, context=
     if current and current.get('task') and not current['task'].done():
         _dispose(media)
         return {'success': False, 'status': current['status'], 'error': 'An audio file is already active. Stop it before playing another.'}
-    record = {'status': 'queued', 'duration': media.duration, 'epoch': epoch}
+    record = {'status': 'queued', 'duration': media.duration, 'epoch': epoch, 'media_epoch': media_epoch,
+              'started_at': time.monotonic(), 'owner_guard': guard}
     states[guild_id] = record
 
     async def playback():
@@ -167,7 +192,8 @@ async def control(adapter, guild_id, action, *, media=None, epoch=None, context=
             record['status'] = 'playing'
             ok = await adapter.play_voice_audio(
                 guild_id, media.path,
-                is_current=lambda: adapter.voice_audio_generation(guild_id) == epoch,
+                is_current=lambda: (adapter.voice_audio_generation(guild_id) == epoch
+                                    and (media_epoch is None or adapter.voice_media_generation(guild_id) == media_epoch)),
             )
             record['status'] = 'finished' if ok else 'interrupted'
         except asyncio.CancelledError:
@@ -210,14 +236,16 @@ def voice_audio_tool(action, source=None):
                    for key in ('platform', 'chat_id', 'thread_id', 'chat_type', 'user_id')}
         async def target():
             gid = resolve_target(adapter, context)
-            return gid, adapter.voice_audio_generation(gid)
-        guild, epoch = asyncio.run_coroutine_threadsafe(target(), runner._gateway_loop).result(timeout=5)
+            media_generation = (adapter.voice_media_generation(gid)
+                                if callable(getattr(type(adapter), 'voice_media_generation', None)) else None)
+            return gid, adapter.voice_audio_generation(gid), media_generation
+        guild, epoch, media_epoch = asyncio.run_coroutine_threadsafe(target(), runner._gateway_loop).result(timeout=5)
         # Download/probe stays off the gateway event loop. Epoch was captured
         # first, so stop during this preparation cannot start a stale clip.
         if action == 'play':
             media = prepare_audio(source)
         future = asyncio.run_coroutine_threadsafe(
-            control(adapter, guild, action, media=media, epoch=epoch, context=context), runner._gateway_loop)
+            control(adapter, guild, action, media=media, epoch=epoch, media_epoch=media_epoch, context=context), runner._gateway_loop)
         try:
             result = future.result(timeout=5)
         except Exception:
@@ -252,7 +280,9 @@ VOICE_AUDIO_SCHEMA = {
         'both audio and speech. Only report scheduled/playing/finished as returned, never claim the user heard it. '
         'Do not play private recordings into a shared call without authorization. '
         'Bot and requesting user must already share the voice channel (/voice join). '
-        'Max 100 MB / 20 minutes per file; trim longer sources. Use stop before replacing an active file.'
+        'Max 100 MB / 20 minutes per file; trim longer sources. Prepare and verify the replacement '
+        'file first, then use stop before playing it. During live voice work, tool stop stops the '
+        'media file only, preserving speech; explicit spoken stop/mute still silences all audio.'
     ),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['play', 'stop', 'status']},
