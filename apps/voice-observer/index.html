@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Live threads · THREMBO</title>
+<style>
+:root{--bg:#111314;--surface:#171a1b;--raised:#202425;--line:#303637;--ink:#e9eeeb;--muted:#a0aaa5;--accent:#b4d6be;--danger:#f0aea2;--warn:#dfc28d;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);font-size:14px}
+*{box-sizing:border-box}body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}button,input{font:inherit}button{cursor:pointer;color:inherit;border:1px solid var(--line);background:transparent;border-radius:3px;min-height:44px;padding:8px 13px}button:hover{background:var(--raised)}button:focus-visible,input:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button[aria-pressed="true"]{background:var(--raised);color:var(--accent);border-color:#6b8271}button:disabled{opacity:.5;cursor:default}[hidden]{display:none!important}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.skip{position:fixed;top:-70px;left:15px;background:var(--ink);color:var(--bg);padding:12px;z-index:10}.skip:focus{top:10px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:22px 28px;border-bottom:1px solid var(--line)}.brand{font-size:10px;font-weight:700;letter-spacing:.2em;color:var(--muted);margin-bottom:7px}h1{margin:0;font-size:23px;font-weight:550;letter-spacing:-.03em}.subtitle{margin:5px 0 0;color:var(--muted);font-size:13px}.controls{display:flex;align-items:center;gap:14px}.connection{font-size:12px;display:flex;gap:8px;align-items:center;white-space:nowrap}.dot{width:7px;height:7px;border-radius:50%;background:var(--muted)}.connection[data-tone="live"] .dot{background:var(--accent)}.connection[data-tone="warn"] .dot{background:var(--warn)}.connection[data-tone="error"] .dot{background:var(--danger)}
+.banner{padding:10px 28px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.5;color:var(--muted);display:flex;justify-content:space-between;gap:12px;align-items:center}.banner p{margin:0}.banner button{min-height:32px;padding:4px 10px;white-space:nowrap}.workspace{flex:1;min-height:0;display:grid;grid-template-columns:310px minmax(0,1fr)}.sidebar{min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--surface)}.sidebar-tools{padding:22px 18px 15px}.section-label{display:flex;justify-content:space-between;align-items:center;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);margin:0 0 16px;font-weight:600}.count{font-variant-numeric:tabular-nums;letter-spacing:0}input[type="search"]{color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:3px;width:100%;min-height:44px;padding:10px 12px;appearance:none}input::placeholder{color:var(--muted)}.filters{display:flex;gap:5px;margin-top:10px}.filters button{flex:1;padding:5px;font-size:12px}.all-activity{margin:0 18px 12px;text-align:left;font-size:13px;display:flex;justify-content:space-between;align-items:center}.thread-list{overflow:auto;min-height:0;flex:1;scrollbar-gutter:stable;padding:0 9px 14px;overflow-anchor:none}.thread{display:block;width:100%;border:1px solid transparent;text-align:left;border-radius:3px;padding:14px 10px;margin:2px 0;min-height:84px}.thread[aria-pressed="true"]{border-color:var(--line);background:var(--raised);color:var(--ink)}.thread-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.5;font-size:13px;overflow-wrap:anywhere}.thread-meta{display:flex;justify-content:space-between;gap:10px;margin-top:10px;font-size:11px;color:var(--muted)}.status[data-status="running"],.status[data-status="completed"]{color:var(--accent)}.status[data-status="failed"]{color:var(--danger)}.status[data-status="queued"]{color:var(--warn)}.list-empty{padding:18px 10px;font-size:13px;color:var(--muted);line-height:1.6}.sidebar-footer{padding:12px 18px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);line-height:1.6}
+.main{min-height:0;overflow:auto;overflow-anchor:none;scrollbar-gutter:stable;padding:32px clamp(22px,4vw,64px) 70px}.content{max-width:960px;margin:0 auto}.empty{min-height:240px;padding:65px 0;max-width:440px}.empty h2{font-size:22px;font-weight:500;letter-spacing:-.025em}.empty p{color:var(--muted);line-height:1.7}.eyebrow{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:15px}.request{font-size:clamp(20px,2.1vw,29px);line-height:1.42;letter-spacing:-.025em;font-weight:500;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.detail-meta{display:flex;flex-wrap:wrap;gap:10px 18px;font-size:12px;color:var(--muted);margin:18px 0 28px}.detail-meta .status{font-weight:600}.detail-meta time{font-variant-numeric:tabular-nums}.summary{border-top:1px solid var(--line);margin:0 0 30px}.summary-item{display:grid;grid-template-columns:125px minmax(0,1fr);gap:18px;padding:17px 0;border-bottom:1px solid var(--line)}.summary-item h3{margin:3px 0 0;font-size:11px;line-height:1.5;font-weight:500;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}.summary-item p{font-size:14px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}.summary-item.blocker p{color:var(--danger)}.summary-item.feedback{background:#19221c;padding:17px 14px}.summary-item.feedback h3{color:var(--accent)}.timeline-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:12px 0 18px}.timeline-heading h2{font-size:14px;font-weight:550;margin:0}.timeline-heading button{font-size:12px;min-height:36px}.timeline-subtitle{font-size:12px;line-height:1.5;color:var(--muted);margin:-9px 0 22px}.timeline{list-style:none;padding:0;margin:0}.event{padding:0 0 24px 22px;border-left:1px solid var(--line);position:relative;overflow-wrap:anywhere}.event:before{content:"";position:absolute;left:-4px;top:6px;width:7px;height:7px;background:#64736a;border-radius:50%}.event.feedback:before{background:var(--accent)}.event.feedback .event-kind{color:var(--accent)}.event:last-child{padding-bottom:0;border-left-color:transparent}.event-head{display:flex;flex-wrap:wrap;gap:7px 14px;align-items:baseline;font-size:11px;color:var(--muted);line-height:1.7}.event-kind{color:var(--ink);font-weight:550}.event time{font-variant-numeric:tabular-nums}.event-body{white-space:pre-wrap;line-height:1.75;font-size:13px;margin:7px 0 0;overflow-wrap:anywhere}.event-extra{color:var(--muted)}.event-thread{font-size:12px;text-align:left;max-width:100%;white-space:normal;overflow-wrap:anywhere;margin:8px 0 0;padding:5px 9px;min-height:32px}.timeline-empty{color:var(--muted);font-size:13px;line-height:1.65}.noscript{padding:24px;color:var(--warn)}
+@media(min-width:1500px){.workspace{grid-template-columns:340px minmax(0,1fr)}}
+@media(max-width:700px){.topbar{padding:16px 18px;gap:12px}.brand{font-size:9px}h1{font-size:21px}.subtitle{font-size:12px}.controls{gap:9px;align-items:flex-end;flex-direction:column}.controls button{min-height:36px;font-size:12px;padding:6px 11px}.connection{font-size:11px}.banner{padding:9px 18px;font-size:11px}.workspace{display:flex;flex-direction:column}.sidebar{border-right:0;border-bottom:1px solid var(--line);max-height:38%;min-height:200px}.sidebar-tools{padding:12px 14px 8px;display:grid;grid-template-columns:1fr 1fr;gap:8px}.section-label{display:none}.filters{margin:0}.filters button{min-height:44px}.all-activity{margin:0 14px 5px;min-height:36px;padding:5px 10px}.thread-list{padding:0 9px 7px}.thread{min-height:66px;padding:8px 10px}.thread-title{-webkit-line-clamp:1}.thread-meta{margin-top:6px}.sidebar-footer{display:none}.main{flex:1;padding:24px 20px 55px}.request{font-size:21px}.summary-item{grid-template-columns:1fr;gap:7px}.summary-item h3{font-size:10px}.detail-meta{font-size:11px;gap:8px 12px}.empty{padding:15px 0;min-height:0}.event-thread{min-height:44px}.timeline-heading button{min-height:44px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to thread details</a>
+<header class="topbar">
+ <div><div class="brand">THREMBO</div><h1>Live threads</h1><p class="subtitle">Voice work, as it happens.</p></div>
+ <div class="controls"><div class="connection" id="connection"><span class="dot" aria-hidden="true"></span><span id="connection-label">Connecting</span></div><button id="pause" type="button" aria-pressed="false">Pause updates</button></div>
+</header>
+<div class="banner"><p id="notice" role="status" aria-live="polite">Connecting to your thread feed…</p><button id="retry" hidden type="button">Retry now</button></div>
+<div class="workspace">
+ <aside class="sidebar" aria-label="Threads">
+  <div class="sidebar-tools"><h2 class="section-label">Threads <span class="count" id="thread-count">—</span></h2><label class="sr-only" for="search">Search thread requests</label><input id="search" type="search" placeholder="Search threads" autocomplete="off"><div class="filters" role="group" aria-label="Filter threads"><button type="button" data-filter="all" aria-pressed="true">All</button><button type="button" data-filter="active" aria-pressed="false">Active</button><button type="button" data-filter="finished" aria-pressed="false">Finished</button></div></div>
+  <button class="all-activity" id="all-activity" type="button" aria-pressed="false"><span>All activity</span><span aria-hidden="true">↗</span></button>
+  <nav class="thread-list" id="thread-list" aria-label="Select a thread"><p class="list-empty" id="list-empty">Loading threads…</p></nav>
+  <footer class="sidebar-footer"><div>Updates every second · times are local</div><div id="last-update">Waiting for the feed</div></footer>
+ </aside>
+ <main class="main" id="main" tabindex="-1" aria-label="Thread details">
+  <div class="content">
+   <section class="empty" id="empty"><div class="eyebrow">Thread feed</div><h2 id="empty-title">Connecting to your work</h2><p id="empty-copy">Requests, progress and feedback will appear here.</p></section>
+   <article id="detail" hidden>
+    <div class="eyebrow" id="detail-eyebrow">Voice request</div><h2 class="request" id="request"></h2>
+    <div class="detail-meta"><span class="status" id="job-status"></span><span id="job-created"></span><span id="job-updated"></span><span id="job-source"></span></div>
+    <section class="summary" aria-label="Thread summary" id="summary">
+     <div class="summary-item" id="field-current_action" hidden><h3>Current action</h3><p></p></div>
+     <div class="summary-item" id="field-approach" hidden><h3>Approach</h3><p></p></div>
+     <div class="summary-item" id="field-finding" hidden><h3>Finding</h3><p></p></div>
+     <div class="summary-item blocker" id="field-blocker" hidden><h3>Blocker</h3><p></p></div>
+     <div class="summary-item" id="field-result_summary" hidden><h3>Result</h3><p></p></div>
+     <div class="summary-item feedback" id="field-feedback" hidden><h3>To conversation</h3><p></p></div>
+    </section>
+    <div class="timeline-heading"><h2 id="timeline-title">Activity</h2><div><button id="show-tools" type="button" aria-pressed="false">Show tool activity</button> <button id="latest" type="button">Latest ↓</button></div></div>
+    <p class="timeline-subtitle" id="timeline-subtitle">Progress updates and results, oldest first.</p>
+    <ol class="timeline" id="timeline" aria-label="Chronological activity"></ol><p class="timeline-empty" id="timeline-empty">No activity reported yet.</p>
+   </article>
+  </div>
+ </main>
+</div>
+<p id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+<noscript><p class="noscript">Enable JavaScript to connect to the live thread feed.</p></noscript>
+<script id="thread-core">
+'use strict';
+globalThis.ThreadCore = (() => {
+ const statuses = ['queued','running','completed','failed','cancelled','observed','unknown'];
+ const modes = ['live','offline','awaiting_activation','saved_activity'];
+ const str = value => typeof value === 'string' ? value : '';
+ const stamp = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 8640000000000 ? value : null;
+ function normalize(data) {
+  if (!data || !Array.isArray(data.jobs) || !modes.includes(data.mode)) throw new Error('Invalid thread feed');
+  const seen = new Set();
+  const jobs = data.jobs.filter(job => {
+   if (!job || !str(job.id) || seen.has(job.id)) return false;
+   seen.add(job.id); return true;
+  }).map(job => {
+   const out = {id:job.id,status:statuses.includes(job.status)?job.status:'unknown',created_at:stamp(job.created_at),updated_at:stamp(job.updated_at),source:['saved','live'].includes(job.source)?job.source:data.mode==='live'?'live':'saved'};
+   for (const key of ['request','current_action','finding','approach','blocker','result_summary','parent_id']) out[key] = str(job[key]);
+   out.events = (Array.isArray(job.events)?job.events:[]).filter(e => e && typeof e === 'object').map(e => {
+    const event = {at:stamp(e.at)};
+    for (const key of ['kind','text','tool','finding','current_action','approach','blocker']) event[key] = str(e[key]);
+    if (typeof e.success === 'boolean') event.success = e.success;
+    if (Number.isFinite(e.exit_code)) event.exit_code = e.exit_code;
+    return event;
+   });
+   return out;
+  });
+  return {mode:data.mode,updated_at:stamp(data.updated_at),notice:str(data.notice),jobs};
+ }
+ function filterJobs(jobs,filter,query) {
+  const q = query.trim().toLocaleLowerCase();
+  return jobs.filter(j => (filter==='all' || (filter==='active' ? ['queued','running'] : ['completed','failed','cancelled']).includes(j.status)) && (!q || [j.request,j.id].join(' ').toLocaleLowerCase().includes(q)));
+ }
+ function selectId(jobs,id) {return id==='all-activity' || jobs.some(j=>j.id===id) ? id : jobs.find(j=>['queued','running'].includes(j.status))?.id || jobs.find(j=>j.status==='observed')?.id || jobs[0]?.id || null;}
+ function eventsFor(jobs) {
+  return jobs.flatMap(job => (job.events || []).map((event,index) => ({...event,jobId:job.id,request:job.request,key:JSON.stringify([job.id,event.at,event.kind,event.text,index])}))).sort((a,b)=>(a.at??Infinity)-(b.at??Infinity));
+ }
+ function feedState(mode) {
+  return {
+   live:{label:'Live',tone:'live',message:'Connected. Thread progress and feedback update every second.'},
+   offline:{label:'Offline',tone:'error',message:'The thread feed is offline. Showing the last available activity; reconnecting automatically.'},
+   awaiting_activation:{label:'Awaiting activation',tone:'warn',message:'The full live feed will begin after the next gateway restart.'},
+   saved_activity:{label:'Saved activity',tone:'warn',message:'Saved activity is updating. The full live feed will begin after the next gateway restart.'}
+  }[mode];
+ }
+ function time(value) {
+  const at = stamp(value);
+  return at===null?'Time unavailable':new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(new Date(at*1000));
+ }
+ function feedback(event) {return ['feedback','worker_feedback','feedback_delivered','feedback_sent','returned_to_main','delivered_to_main'].includes(event.kind);}
+ function statusLabel(status) {return {queued:'Queued',running:'Running',completed:'Completed',failed:'Failed',cancelled:'Cancelled',observed:'Saved activity',unknown:'Unknown'}[status] || 'Unknown';}
+ function visibleEvents(events,showTools) {return showTools?events:events.filter(e=>!['tool_started','tool_completed'].includes(e.kind));}
+ function inViewport(rect,viewport) {return rect.bottom>viewport.top && rect.top<viewport.bottom;}
+ return {normalize,filterJobs,selectId,eventsFor,feedState,time,feedback,statusLabel,inViewport,visibleEvents};
+})();
+</script>
+<script>
+'use strict';
+(() => {
+ const C = ThreadCore;
+ const $ = id => document.getElementById(id);
+ const state = {showTools:false,data:null,selected:null,filter:'all',query:'',paused:false,busy:false,error:false,controller:null,generation:0};
+ const threadNodes = new Map(), eventNodes = new Map();
+ let detailKey = null, eventSignature = '', totalEvents = null;
+ function text(node,value) {if(node.textContent!==value) node.textContent=value;}
+ function element(tag,className,value) {const el=document.createElement(tag);if(className)el.className=className;if(value!==undefined)el.textContent=value;return el;}
+ function announce(value) {text($('announcer'),value);}
+ function connection() {
+  let info = state.data ? C.feedState(state.data.mode) : {label:'Connecting',tone:'warn',message:'Connecting to your thread feed…'};
+  if(state.error) info = {label:'Connection lost',tone:'error',message:state.data?'Cannot reach the thread feed. Keeping your last view and retrying automatically.':'Cannot reach the thread feed. Retrying automatically.'};
+  if(state.paused) info = {label:'Paused',tone:'warn',message:'Updates paused. Your view is held in place; resume to catch up.'};
+  text($('connection-label'),info.label);$('connection').dataset.tone=info.tone;
+  const notice = !state.error && !state.paused && state.data?.notice ? ' '+state.data.notice : '';
+  text($('notice'),notice.trim() || info.message);
+  $('retry').hidden=!state.error || state.paused;
+  text($('pause'),state.paused?'Resume updates':'Pause updates');$('pause').setAttribute('aria-pressed',String(state.paused));
+  text($('last-update'),state.data?.updated_at!=null?'Feed updated '+C.time(state.data.updated_at):'No feed timestamp available');
+ }
+ function choose(id) {
+  state.selected=id;render();$('main').scrollTop=0;
+ }
+ function renderThreads() {
+  const jobs=state.data?.jobs || [];
+  const visible=C.filterJobs(jobs,state.filter,state.query);
+  text($('thread-count'),String(jobs.length));
+  const list=$('thread-list'), oldTop=list.scrollTop;
+  const ids=new Set(visible.map(j=>j.id));
+  for(const [id,node] of threadNodes) if(!ids.has(id)){node.remove();threadNodes.delete(id);}
+  visible.forEach((job,index)=>{
+   let node=threadNodes.get(job.id);
+   if(!node){node=element('button','thread');node.type='button';node.append(element('span','thread-title'),element('span','thread-meta'));node.lastChild.append(element('span','status'),element('span','thread-time'));node.addEventListener('click',()=>choose(job.id));threadNodes.set(job.id,node);}
+   text(node.firstChild,job.request || 'Untitled request');
+   node.setAttribute('aria-pressed',String(state.selected===job.id));
+   const status=node.lastChild.firstChild;status.dataset.status=job.status;text(status,C.statusLabel(job.status));
+   text(node.lastChild.lastChild,job.updated_at==null?'No timestamp':C.time(job.updated_at));
+   node.title=job.request || job.id;
+   const current=list.children[index];if(current!==node)list.insertBefore(node,current || null);
+  });
+  $('list-empty').hidden=visible.length>0;
+  text($('list-empty'),!state.data?(state.error?'Feed unavailable. Retrying…':'Loading threads…'):jobs.length?'No threads match this view.':'No threads yet.');
+  list.scrollTop=oldTop;
+  $('all-activity').setAttribute('aria-pressed',String(state.selected==='all-activity'));
+ }
+ function eventNode(event,combined) {
+  const node=element('li','event'+(C.feedback(event)?' feedback':''));node.dataset.eventKey=event.key;
+  const head=element('div','event-head');
+  const kind=C.feedback(event)?'Feedback → main conversation':(event.kind || 'Activity').replace(/[_-]/g,' ');
+  head.append(element('span','event-kind',kind),element('time','',C.time(event.at)));
+  if(event.at!=null)head.lastChild.dateTime=new Date(event.at*1000).toISOString();
+  if(event.tool)head.append(element('span','',event.tool));
+  if(event.exit_code!==undefined)head.append(element('span','',`Exit ${event.exit_code}`));
+  if(event.success!==undefined)head.append(element('span','',event.success?'Succeeded':'Unsuccessful'));
+  node.append(head);
+  if(combined){const button=element('button','event-thread',event.request || 'Open thread');button.type='button';button.addEventListener('click',()=>choose(event.jobId));node.append(button);}
+  if(event.text)node.append(element('p','event-body',event.text));
+  for(const [key,label] of [['current_action','Action'],['approach','Approach'],['finding','Finding'],['blocker','Blocker']])if(event[key] && event[key]!==event.text)node.append(element('p','event-body event-extra',label+': '+event[key]));
+  return node;
+ }
+ function renderDetail() {
+  const jobs=state.data?.jobs || [], combined=state.selected==='all-activity';
+  const job=jobs.find(j=>j.id===state.selected);
+  $('empty').hidden=Boolean(job || combined);$('detail').hidden=!job && !combined;
+  if(!job && !combined){
+   text($('empty-title'),state.error?'Waiting for the connection':state.data?'Ready when you are':'Connecting to your work');
+   text($('empty-copy'),state.error?'The feed is unavailable. This page will reconnect automatically.':state.data?'Ask by voice and any spawned threads will appear here, with their progress and feedback.':'Requests, progress and feedback will appear here.');return;
+  }
+  const main=$('main'), oldTop=main.scrollTop;
+  const changed=detailKey!==state.selected;
+  const viewport=main.getBoundingClientRect(), mainTop=viewport.top;
+  const anchor=!changed?Array.from($('timeline').children).find(n=>C.inViewport(n.getBoundingClientRect(),viewport)):null;
+  const anchorKey=anchor?.dataset.eventKey, anchorOffset=anchor?anchor.getBoundingClientRect().top-mainTop:0;
+  if(changed){eventNodes.clear();$('timeline').replaceChildren();eventSignature='';detailKey=state.selected;}
+  text($('detail-eyebrow'),combined?'Across all threads':'Voice request');
+  text($('request'),combined?'All activity':job.request || 'Untitled request');
+  $('job-status').hidden=combined;$('job-created').hidden=combined;$('job-updated').hidden=combined;
+  text($('job-source'),combined?`${jobs.length} threads · chronological feed`:(job.source==='saved'||job.status==='observed'?'Source: saved activity':'Source: live feed'));
+  if(job){text($('job-status'),C.statusLabel(job.status));$('job-status').dataset.status=job.status;text($('job-created'),'Created '+C.time(job.created_at));text($('job-updated'),'Updated '+C.time(job.updated_at));}
+  const events=C.visibleEvents(C.eventsFor(combined?jobs:[job]),state.showTools);
+  const lastFeedback=events.filter(C.feedback).at(-1);
+  for(const key of ['current_action','approach','finding','blocker','result_summary','feedback']){
+   const field=$('field-'+key), value=combined?'':key==='feedback'?(lastFeedback?.text || ''):job[key];
+   field.hidden=!value;text(field.querySelector('p'),value || '');
+  }
+  $('summary').hidden=combined || !Array.from($('summary').children).some(n=>!n.hidden);
+  text($('timeline-title'),`Activity${events.length?' · '+events.length:''}`);
+  const signature=JSON.stringify(events);
+  if(signature!==eventSignature){
+   const keys=new Set(events.map(e=>e.key));
+   for(const [key,node] of eventNodes)if(!keys.has(key)){node.remove();eventNodes.delete(key);}
+   events.forEach((event,index)=>{
+    let node=eventNodes.get(event.key);const version=JSON.stringify(event);
+    if(!node || node.dataset.version!==version){const replacement=eventNode(event,combined);replacement.dataset.version=version;if(node)node.replaceWith(replacement);node=replacement;eventNodes.set(event.key,node);}
+    const current=$('timeline').children[index];if(current!==node)$('timeline').insertBefore(node,current || null);
+   });eventSignature=signature;
+  }
+  $('timeline-empty').hidden=events.length>0;$('latest').disabled=!events.length;
+  if(changed)main.scrollTop=0;
+  else if(anchorKey && eventNodes.has(anchorKey)){const next=eventNodes.get(anchorKey);main.scrollTop=oldTop+next.getBoundingClientRect().top-mainTop-anchorOffset;}
+  else main.scrollTop=oldTop;
+ }
+ function render(){connection();renderThreads();renderDetail();}
+ async function poll(){
+  if(state.paused || state.busy)return;
+  state.busy=true;const generation=state.generation;const controller=new AbortController();state.controller=controller;
+  const timeout=setTimeout(()=>controller.abort(),8000);
+  try{
+   const response=await fetch('/api/threads',{cache:'no-store',credentials:'same-origin',signal:controller.signal,headers:{Accept:'application/json'}});
+   if(!response.ok)throw new Error('Thread feed unavailable');
+   const data=C.normalize(await response.json());
+   if(state.paused || generation!==state.generation)return;
+   state.data=data;state.error=false;state.selected=C.selectId(data.jobs,state.selected);
+   const count=data.jobs.reduce((sum,j)=>sum+j.events.length,0);
+   if(totalEvents!==null && count>totalEvents)announce(`${count-totalEvents} new activity update${count-totalEvents===1?'':'s'}.`);
+   totalEvents=count;render();
+  }catch(error){if(!state.paused && generation===state.generation){state.error=true;render();}}
+  finally{clearTimeout(timeout);state.busy=false;if(state.controller===controller)state.controller=null;}
+ }
+ $('search').addEventListener('input',event=>{state.query=event.target.value;renderThreads();});
+ document.querySelectorAll('[data-filter]').forEach(button=>button.addEventListener('click',()=>{state.filter=button.dataset.filter;document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));renderThreads();}));
+ $('all-activity').addEventListener('click',()=>choose('all-activity'));
+ $('pause').addEventListener('click',()=>{state.paused=!state.paused;state.generation++;if(state.paused)state.controller?.abort();connection();if(!state.paused)poll();});
+ $('retry').addEventListener('click',poll);
+ $('show-tools').addEventListener('click',()=>{state.showTools=!state.showTools;$('show-tools').setAttribute('aria-pressed',String(state.showTools));text($('show-tools'),state.showTools?'Hide tool activity':'Show tool activity');renderDetail();});
+ $('latest').addEventListener('click',()=>{$('main').scrollTop=$('main').scrollHeight;});
+ window.addEventListener('online',poll);
+ poll();setInterval(poll, 1000);
+})();
+</script>
+</body>
+</html>

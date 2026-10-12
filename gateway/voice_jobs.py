@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from agent.redact import redact_sensitive_text
+from hermes_constants import get_hermes_home
+from gateway.voice_job_feed import VoiceJobFeedPublisher
 
 _TERMINAL = frozenset({"completed", "failed", "cancelled"})
 _SUMMARY_FIELDS = frozenset({"finding", "current_action", "approach", "blocker"})
@@ -77,8 +79,9 @@ class VoiceJobRegistry:
     """Short map lock + per-job locks; never holds a gateway/agent-wide lock.
 
     Live records are never evicted. Capacity rejects new work; terminal records
-    expire on access and may be evicted first for space. No background sweeper,
-    model call, disk read, hidden log hook or cancellation mechanism is used.
+    expire on access and may be evicted first for space. A lazy, best-effort
+    exporter publishes only public snapshots off-thread; no model call, disk
+    read, hidden log hook or cancellation mechanism is used.
     """
 
     def __init__(self, *, max_jobs_per_owner=12, max_jobs=128, max_events=32,
@@ -93,6 +96,13 @@ class VoiceJobRegistry:
         self._lock = threading.RLock()
         self._jobs: dict[str, _Job] = {}
         self._keys: dict[str, str] = {}
+        # Capture the profile home now, never from a background thread's later
+        # environment (particularly important for isolated tests/profiles).
+        self._feed = VoiceJobFeedPublisher(self, get_hermes_home())
+
+    def close_feed(self):
+        """Stop the optional dashboard exporter; does not stop any real jobs."""
+        self._feed.close()
 
     def _remove(self, job_id):
         job = self._jobs.pop(job_id)
@@ -115,6 +125,7 @@ class VoiceJobRegistry:
         now = self._clock()
         job.data["updated_at"] = now
         job.events.append({"kind": kind, "at": now, "text": text, **fields})
+        self._feed.mark_dirty()
 
     @staticmethod
     def _snapshot(job):
@@ -142,6 +153,7 @@ class VoiceJobRegistry:
             job = _Job(owner, data, deque(maxlen=self._max_events))
             self._event(job, "queued", "Waiting for worker.")
             self._jobs[job_id] = job
+        self._feed.start()
         return self._snapshot(job)
 
     def attach_key(self, owner, job_id, key: str) -> bool:

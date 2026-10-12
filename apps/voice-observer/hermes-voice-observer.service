@@ -1,0 +1,17 @@
+[Unit]
+Description=Hermes scoped voice thread observer
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/usr/local/lib/hermes-agent
+Environment=HERMES_HOME=/root/.hermes
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/local/lib/hermes-agent/venv/bin/python /usr/local/lib/hermes-agent/apps/voice-observer/server.py --config /root/.hermes/voice-observer/config.json --port 18192
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
