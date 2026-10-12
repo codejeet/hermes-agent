@@ -47,6 +47,14 @@ class TranscriptWindow:
     def clear(self, key):
         self._rows.pop(key, None)
 
+    def recent(self, key, *, now=None):
+        """Last five transcript lines as history, without consuming requests."""
+        now = time.monotonic() if now is None else now
+        self._prune(now)
+        lines = [line for _, text in self._rows.get(key, ())
+                 for line in text.splitlines() if line.strip()]
+        return lines[-5:]
+
     def request(self, key, text, *, now=None):
         now = time.monotonic() if now is None else now
         self._prune(now)

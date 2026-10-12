@@ -43,6 +43,13 @@ Programmatic joins without an explicit approved inviter retain restricted intake
   seconds (`voice.prewake_history_seconds`), 24 utterances, and 12,000 characters.
   Consumed requests and cleared/stopped requests are not replayed. Follow-up
   speech after activation uses the ordinary same-speaker follow-up window.
+- Each activation also supplies the speaker's **last five transcript lines** from
+  the preceding two minutes (up to 4,000 characters), including already-handled
+  speech. These are labeled historical context, not new commands, and go to both
+  the fast reply and any work handoff. They do not replace the current request or
+  replay completed actions. This in-memory window is isolated by speaker, linked
+  channel/thread, profile, live connection and stop/mute epoch; guests get only
+  their own in-call lines. Stale-input echoes and speech while muted are excluded.
 - Unaddressed speech uses the selected STT provider but does not go to a general
   LLM. During playback, a small control-only classification can identify indirect
   requests to stop. This is transcript gating, not acoustic wake-word detection.
