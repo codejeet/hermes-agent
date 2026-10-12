@@ -3,7 +3,7 @@ from collections import deque
 import re
 import time
 
-_ACTIVATION = re.compile(r"(?<!\w)(?:(?:hey|okay|ok)\s+)?(?:computer|a[. ]*i\.?|thrembo|thrombo|trembo|trombo|thrembow|thrombow|frog|pepe|peppy)(?!\w)", re.I)
+_ACTIVATION = re.compile(r"(?<!\w)(?:(?:hey|okay|ok)\s+)?(?:computer|a[. ]*i\.?|thrembo|thrombo|trembo|trimbo|trombo|thrembow|thrombow|frog|pepe|peppy)(?!\w)", re.I)
 
 
 def extract_activation(text):

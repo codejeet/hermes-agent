@@ -24,7 +24,7 @@ def current_voice_output_guard():
     return _VOICE_OUTPUT_GUARD.get()
 
 
-_WAKE = re.compile(r"^\s*(?:(?:hey|okay|ok)\s+)?(?:computer|a[. ]*i\.?|thrembo|thrombo|trembo|trombo|thrembow|thrombow|frog|pepe|peppy)\b[\s,.:!?-]*", re.I)
+_WAKE = re.compile(r"^\s*(?:(?:hey|okay|ok)\s+)?(?:computer|a[. ]*i\.?|thrembo|thrombo|trembo|trimbo|trombo|thrembow|thrombow|frog|pepe|peppy)\b[\s,.:!?-]*", re.I)
 
 
 def split_wake_word(text):
@@ -447,7 +447,11 @@ class VoiceDirectorMixin:
                                           and audio_epoch == adapter.voice_audio_generation(guild_id)
                                           and bool(self._voice_director_settings(event.source, event.message_type)))
         def refresh_followup():
-            if event._hermes_voice_live():
+            # Barge-in invalidates old audio, not the conversation. A delivered
+            # text result still invites a reply. Explicit stop/mute retain their
+            # separate control-epoch fence and must never reopen follow-ups.
+            if (state["epoch"] == epoch and not state["muted"] and not state["suppressed"]
+                    and self._voice_director_settings(event.source, event.message_type)):
                 state["followups"][user] = time.monotonic() + window
         event._hermes_voice_refresh_followup = refresh_followup
         from gateway.session import build_session_key
@@ -557,8 +561,10 @@ class VoiceDirectorMixin:
             return
         adapter = self._adapter_for_source(event.source)
         anchor = self._reply_anchor_for_event(event)
-        await adapter._send_with_retry(chat_id=event.source.chat_id, content=final,
+        sent = await adapter._send_with_retry(chat_id=event.source.chat_id, content=final,
             reply_to=anchor, metadata=self._thread_metadata_for_source(event.source, anchor))
+        if getattr(sent, "success", False) is True:
+            event._hermes_voice_refresh_followup()
         if event._hermes_voice_live():
             spoken = await director.summarize(final) or final
             if event._hermes_voice_live():

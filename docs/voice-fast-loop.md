@@ -9,10 +9,13 @@ ambient/ack effects disabled if not wanted.
 ## Talking to Hermes
 
 - Activate with **computer**, **AI**, **thrembo**, **thrombo**, **frog**, or **pepe**.
-  Common variants (`trembo`, `trombo`, `thrembow`, `thrombow`, `peppy`) also match.
+  Common variants (`trembo`, `trimbo`, `trombo`, `thrembow`, `thrombow`, `peppy`) also match.
   A leading "hey", "ok", or "okay" is allowed. Matching is word-boundary aware.
 - Once engaged, a short same-speaker follow-up window allows ordinary conversation
   without repeating the wake word. `voice.followup_window_seconds` defaults to 20.
+  A successfully delivered job result in text renews that window even when its
+  audio was interrupted by a newer utterance. It does not resume old audio, and
+  explicit stop/mute prevents an old result from reopening the conversation.
 - Every authorized speaker's finalized transcript appears in the linked text
   channel, even before activation or while output is muted. Mentions cannot ping.
 - Activation works before, within, or after the request: "Find vegan restaurants,
