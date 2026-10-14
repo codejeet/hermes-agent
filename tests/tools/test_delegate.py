@@ -42,6 +42,9 @@ def _make_mock_parent(depth=0):
     parent.api_mode = "chat_completions"
     parent.model = "anthropic/claude-sonnet-4"
     parent.platform = "cli"
+    parent._memory_access_platform = "cli"
+    parent._user_id = parent._user_id_alt = None
+    parent._chat_id = parent._thread_id = None
     parent.providers_allowed = None
     parent.providers_ignored = None
     parent.providers_order = None
@@ -1430,6 +1433,8 @@ _SENTINEL = object()
 def _make_role_mock_child():
     """Helper: mock child with minimal fields for delegate_task to process."""
     mock_child = MagicMock()
+    mock_child._user_id = mock_child._user_id_alt = None
+    mock_child._chat_id = mock_child._thread_id = None
     mock_child.run_conversation.return_value = {
         "final_response": "done", "completed": True,
         "api_calls": 1, "messages": [],
