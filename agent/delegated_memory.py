@@ -95,7 +95,7 @@ def bind_delegated_memory(parent, child, *, read_only=False):
     """Install only tools the parent actually owns, before the child's first turn."""
     if parent is None or not isinstance(getattr(child, 'tools', None), list):
         return
-    from agent.memory_manager import memory_provider_tools_enabled
+    from agent.memory_manager import memory_provider_tools_enabled, normalize_tool_schema
     manager = getattr(parent, '_memory_manager', None)
     previous = getattr(parent, '_delegated_memory_access', None)
     engine_names = set(getattr(parent, '_context_engine_tool_names', ()))
@@ -104,7 +104,8 @@ def bind_delegated_memory(parent, child, *, read_only=False):
     engine = getattr(parent, 'context_compressor', None)
     engine_schemas = []
     if engine is not None:
-        engine_schemas = engine.get_tool_schemas()
+        engine_schemas = [schema for raw in engine.get_tool_schemas()
+                          if (schema := normalize_tool_schema(raw)) is not None]
         engine_names.update(s.get('name') for s in engine_schemas)
     disabled = getattr(child, 'disabled_toolsets', None)
     if read_only and disabled:

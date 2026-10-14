@@ -147,6 +147,14 @@ def test_disabled_engine_cannot_be_readded_by_parent_binding(agents):
     assert 'error' in json.loads(access.call('lcm_grep', {'query':'approved'}))
 
 
+def test_engine_wrapped_schema_uses_host_normalization(agents):
+    parent, child, _ = agents
+    parent.context_compressor.get_tool_schemas = lambda: [schema('lcm_grep')]
+    child.enabled_toolsets = ['context_engine']
+    access = bind(parent, child)
+    assert json.loads(access.call('lcm_grep', {'query':'approved'}))['session_id'] == parent.session_id
+
+
 def test_real_child_construction_and_tool_dispatch(tmp_path, monkeypatch):
     from run_agent import AIAgent
     from tools.delegate_tool import _build_child_agent
