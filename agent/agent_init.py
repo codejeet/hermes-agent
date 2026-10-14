@@ -593,6 +593,8 @@ def init_agent(
     agent.tool_progress_mode = tool_progress_mode
     agent.ephemeral_system_prompt = ephemeral_system_prompt
     agent.platform = platform  # "cli", "telegram", "discord", "whatsapp", etc.
+    agent._memory_access_home = str(get_hermes_home().resolve())
+    agent._memory_access_platform = platform
     agent._user_id = user_id  # Platform user identifier (gateway sessions)
     agent._user_id_alt = user_id_alt  # Optional stable alternate platform identifier
     agent._user_name = user_name
@@ -2587,6 +2589,7 @@ def init_agent(
         hasattr(agent, "context_compressor")
         and agent.context_compressor
         and agent.tools is not None
+        and "context_engine" not in (agent.disabled_toolsets or [])
         and (
             agent.enabled_toolsets is None
             or "context_engine" in agent.enabled_toolsets
@@ -2620,12 +2623,12 @@ def init_agent(
                 )
                 continue
             _tname = _schema["name"]
+            agent._context_engine_tool_names.add(_tname)
             if _tname in _existing_tool_names:
                 continue  # already registered via plugin/cache path
             _wrapped = {"type": "function", "function": _schema}
             agent.tools.append(_wrapped)
             agent.valid_tool_names.add(_tname)
-            agent._context_engine_tool_names.add(_tname)
             _existing_tool_names.add(_tname)
 
     # Notify context engine of session start

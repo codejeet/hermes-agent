@@ -1,6 +1,7 @@
+import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -70,3 +71,112 @@ async def test_gateway_reads_real_sqlite_summary_from_linked_profile(voice_confi
     assert 'November 9' in context['text']
     assert 'PRIVATE' not in context['text']
     await __import__('asyncio').gather(*r._background_tasks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('question', [
+    'Do you have memory, LCM and Honcho in this main thread?',
+    'Can you access Honcho?',
+    'Do you have access to memory?',
+    'Is your memory available?',
+])
+@pytest.mark.parametrize('busy', [False, True])
+async def test_memory_capability_question_routes_to_executor_without_model(monkeypatch, question, busy):
+    call = AsyncMock(return_value=None)  # An unavailable router cannot block the check.
+    monkeypatch.setattr(VoiceDirector, '_call', call)
+    route = await VoiceDirector({'model': 'fast-test'}).route(
+        question, [], busy=busy, context={'text': '', 'status': 'unavailable'})
+    assert route is not None
+    assert route.response_mode == 'work'
+    assert route.is_job is True
+    assert route.job_prompt == ''  # Original request remains authoritative.
+    assert route.ack_text == "I'll check."
+    call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text', [
+    'Thanks for the memory!',
+    'What is Honcho?',
+    'Do you have memories of our launch?',
+    'Can you access memory and delete everything?',
+    'Say "do you have memory?"',
+    "Do you have memory? Don't check it yet.",
+])
+async def test_memory_mentions_still_use_normal_router(monkeypatch, text):
+    call = AsyncMock(return_value=json.dumps({
+        'response_mode': 'direct', 'ack_text': 'Okay.', 'is_job': False,
+        'job_prompt': '', 'job_id': '',
+    }))
+    monkeypatch.setattr(VoiceDirector, '_call', call)
+    route = await VoiceDirector({'model': 'fast-test'}).route(text, [])
+    assert route is not None
+    assert route.response_mode == 'direct'
+    call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_router_prompt_distinguishes_brief_from_memory_capability(monkeypatch):
+    call = AsyncMock(return_value=None)
+    monkeypatch.setattr(VoiceDirector, '_call', call)
+    await VoiceDirector({'model': 'fast-test'}).route('What did we decide last month?', [])
+    messages = call.call_args.args[0]
+    prompt = messages[0]['content']
+    assert 'brief status, not service status' in prompt
+    assert 'no tools' in prompt
+    assert 'Never claim memory, LCM or Honcho is unavailable' in prompt
+    assert 'Use work for memory/tool capability checks' in prompt
+    assert 'missing recall' in prompt
+
+
+@pytest.mark.asyncio
+async def test_context_preserves_fallback_reason_as_brief_status(voice_config, tmp_path):
+    from tests.gateway.test_voice_director_gateway import event
+    from gateway.voice_context import build_voice_context
+
+    r, _ = setup_vc()
+    r.session_store = SimpleNamespace()
+    r._lookup_session_id_under_store_lock = lambda *args: 'linked'
+    r._resolve_profile_home_for_source = lambda source: tmp_path
+    expected = build_voice_context(profile_home=tmp_path, linked_session_id='linked')
+    context = await r._voice_director_context(event(), 'owner', [], 'hello')
+    assert context is not None
+    assert context['fallback_reason'] == expected.fallback_reason
+    assert context['fallback_reason'] is not None
+    assert context['status_kind'] == 'brief'
+    assert context['status'] == expected.status
+    assert context['linked_session_id'] == 'linked'
+    assert context['text'] == ''
+
+
+@pytest.mark.asyncio
+async def test_guest_does_not_read_owner_brief(voice_config):
+    from tests.gateway.test_voice_director_gateway import event
+
+    r, _ = setup_vc()
+    e = event('Do you have memory?')
+    e._hermes_voice_room_guest = True
+    r.session_store = SimpleNamespace()
+    lookup = Mock(return_value='owner-private-session')
+    r._lookup_session_id_under_store_lock = lookup
+    assert await r._voice_director_context(e, 'owner', [], e.text) is None
+    lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_memory_capability_handoff_keeps_verified_source(voice_config, monkeypatch):
+    r, _ = setup_vc()
+    call = AsyncMock(return_value=None)
+    monkeypatch.setattr(VoiceDirector, '_call', call)
+    r._voice_director_context = AsyncMock(return_value=None)
+    monkeypatch.setattr(VoiceDirector, 'summarize', AsyncMock(return_value='Done'))
+    question = 'Do you have memory, LCM and Honcho in this main thread?'
+    await r._handle_voice_channel_input(111, 42, 'computer ' + question)
+    await asyncio.gather(*r._background_tasks)
+    r._run_voice_job.assert_awaited_once()
+    forwarded = r._run_voice_job.call_args.args[0]
+    assert forwarded.text == question.rstrip('?')  # Existing admission normalization.
+    call.assert_not_awaited()
+    assert forwarded.source.user_id == '42'
+    assert forwarded.source.chat_id == '123'
+    assert forwarded.source.platform.value == 'discord'

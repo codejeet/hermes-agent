@@ -522,6 +522,9 @@ def _run_agent_tool_execution_middleware(
             agent._iters_since_skill = 0
 
         _advance_start_order(_begin)
+        memory_access = getattr(agent, "_delegated_memory_access", None)
+        if display_index is not None and memory_access is not None and memory_access.handles(function_name):
+            return memory_access.call(function_name, final_args)
         return execute(final_args)
 
     def _hermes_pipeline(relay_args: dict[str, Any]) -> Any:

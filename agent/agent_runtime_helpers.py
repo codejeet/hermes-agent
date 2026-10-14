@@ -104,6 +104,9 @@ AGENT_RUNTIME_POST_HOOK_TOOL_NAMES = frozenset(
 
 def agent_runtime_owns_post_tool_hook(agent: Any, function_name: str) -> bool:
     """Return True when an agent-level tool path emits its own post hook."""
+    memory_access = getattr(agent, "_delegated_memory_access", None)
+    if memory_access is not None and memory_access.handles(function_name):
+        return True
     if function_name in AGENT_RUNTIME_POST_HOOK_TOOL_NAMES:
         return True
     if getattr(agent, "_context_engine_tool_names", None) and function_name in agent._context_engine_tool_names:
@@ -2954,6 +2957,11 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                     ),
                 )
             return _finish_agent_tool(result, next_args)
+    elif function_name in getattr(agent, '_context_engine_tool_names', ()):
+        def _execute(next_args: dict) -> Any:
+            return _finish_agent_tool(agent.context_compressor.handle_tool_call(
+                function_name, next_args, messages=messages, agent=agent,
+                is_subagent=getattr(agent, '_delegate_depth', 0) > 0), next_args)
     elif agent._memory_manager and agent._memory_manager.has_tool(function_name):
         def _execute(next_args: dict) -> Any:
             return _finish_agent_tool(agent._memory_manager.handle_tool_call(function_name, next_args), next_args)
@@ -3005,6 +3013,11 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 effective_task_id,
                 **dispatch_kwargs,
             )
+
+    memory_access = getattr(agent, "_delegated_memory_access", None)
+    if memory_access is not None and memory_access.handles(function_name):
+        def _execute(next_args: dict) -> Any:
+            return _finish_agent_tool(memory_access.call(function_name, next_args), next_args)
 
     if skip_tool_execution_middleware:
         return _execute(function_args)

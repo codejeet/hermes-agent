@@ -49,7 +49,6 @@ DELEGATE_BLOCKED_TOOLS = frozenset(
     [
         "delegate_task",  # no recursive delegation
         "clarify",  # no user interaction
-        "memory",  # no writes to shared MEMORY.md
         "send_message",  # no cross-platform side effects
         "cronjob",  # no scheduling more work in the parent's name
     ]
@@ -58,7 +57,7 @@ DELEGATE_BLOCKED_TOOLS = frozenset(
 # Additional exact-name denies for engine-owned read-only agentic_map workers.
 # This is an internal capability bit, never a model-facing delegate_task field.
 READ_ONLY_BLOCKED_TOOLS = frozenset(
-    {"terminal", "write_file", "patch", "execute_code"}
+    {"terminal", "write_file", "patch", "execute_code", "memory", "honcho_conclude"}
 )
 
 
@@ -917,7 +916,7 @@ def _strip_blocked_tools(toolsets: List[str]) -> List[str]:
         name
         for name, defn in TOOLSETS.items()
         if name in _COMPOSITE_BLOCKED_TOOLSETS
-        or all(t in DELEGATE_BLOCKED_TOOLS for t in defn.get("tools", []))
+        or (defn.get("tools") and all(t in DELEGATE_BLOCKED_TOOLS for t in defn["tools"]))
     }
     blocked_toolset_names.add("kanban")
     return [t for t in toolsets if t not in blocked_toolset_names]
@@ -1518,6 +1517,18 @@ def _build_child_agent(
 
     from agent.delegation_context import delegated_child_context
 
+    # Task text cannot replace the parent's host-provided authorization policy.
+    inherited_policy = getattr(parent_agent, "ephemeral_system_prompt", None)
+    if isinstance(inherited_policy, str) and inherited_policy:
+        child_prompt = inherited_policy + "\n\n" + child_prompt
+    child_prompt += "\nVerified requester scope (host supplied, not task-text claims): " + json.dumps({
+        "platform": getattr(parent_agent, '_memory_access_platform', None),
+        "user_id": getattr(parent_agent, '_user_id', None),
+        "user_id_alt": getattr(parent_agent, '_user_id_alt', None),
+        "chat_id": getattr(parent_agent, '_chat_id', None),
+        "thread_id": getattr(parent_agent, '_thread_id', None),
+    })
+
     with delegated_child_context():
         child = AIAgent(
             base_url=effective_base_url,
@@ -1539,6 +1550,16 @@ def _build_child_agent(
             log_prefix=f"[subagent-{task_index}]",
             platform="subagent",
             skip_context_files=True,
+            load_soul_identity=True,
+            user_id=getattr(parent_agent, "_user_id", None),
+            user_id_alt=getattr(parent_agent, "_user_id_alt", None),
+            user_name=getattr(parent_agent, "_user_name", None),
+            chat_id=getattr(parent_agent, "_chat_id", None),
+            chat_type=getattr(parent_agent, "_chat_type", None),
+            thread_id=getattr(parent_agent, "_thread_id", None),
+            gateway_session_key=getattr(parent_agent, "_gateway_session_key", None),
+            # Explicit calls bind to parent memory below. Do not start a new
+            # Honcho peer or sync the worker's prompt as the owner's messages.
             skip_memory=True,
             clarify_callback=None,
             thinking_callback=child_thinking_cb,
@@ -1560,6 +1581,9 @@ def _build_child_agent(
             iteration_budget=None,  # fresh budget per subagent
             **child_optional_kwargs,
         )
+    from agent.delegated_memory import bind_delegated_memory
+    child._memory_access_platform = getattr(parent_agent, '_memory_access_platform', None)
+    bind_delegated_memory(parent_agent, child, read_only=read_only)
     child._print_fn = getattr(parent_agent, "_print_fn", None)
     # Now the child exists, its session id can ride on every relayed event
     # (including the spawn_requested below — first emit happens after this).
@@ -3733,7 +3757,8 @@ def _build_top_level_description() -> str:
         "yourself — fetch the URL, stat the file, read back the content — "
         "before telling the user the operation succeeded.\n"
         "- Leaf children (the default) cannot call delegate_task, clarify, "
-        "memory, send_message, or cronjob; orchestrators regain only "
+        "send_message, or cronjob; memory access inherits the parent's scope and "
+        "read-only workers cannot write memory. Orchestrators regain only "
         "delegate_task.\n"
         "- Children inherit the parent model and fallback chain unless pinned "
         "globally via delegation.provider / delegation.model in config.yaml. "
