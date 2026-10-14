@@ -46,6 +46,7 @@ def build_voice_context(
     linked_session_id: str,
     *,
     recent_messages: Sequence[Mapping[str, object]] = (),
+    exclude_messages: Sequence[Mapping[str, object]] = (),
     recall_query: str | None = None,
     max_chars: int = 6000,
     timeout_ms: int = 75,
@@ -54,6 +55,8 @@ def build_voice_context(
 
     ``recent_messages`` is an authorized in-memory tail; when supplied it replaces
     the DB tail (which may lag live voice). Use asyncio.to_thread from async code.
+    ``exclude_messages`` contains dialogue already included in this call's other
+    input. Omit exact role/text overlaps from recent/recall records, never summaries.
     ``max_chars`` is hard-capped at 12000; timeout at 250ms (default 75ms).
     Deadline bounds SQLite work/lock waits, not arbitrary OS filesystem stalls.
     Missing/unsupported stores fail closed without profile-wide history fallback.
@@ -172,6 +175,16 @@ def build_voice_context(
     finally:
         if conn is not None:
             conn.close()
+
+    # Filter before allocating the brief budget. In-memory recent dialogue often
+    # already travels in recent_conversation/history; do not serialize it twice.
+    # Keep role identity and full text: partial history must not hide qualifiers.
+    excluded = {f"{row.get('role')}: {row.get('content')}" for row in exclude_messages
+                if row.get("role") in ("user", "assistant")
+                and isinstance(row.get("content"), str) and not row.get("tool_calls")}
+    recent = [(source, body) for source, body in recent if body not in excluded]
+    recall = [(source, body) for source, body in recall
+              if source.kind != "recall_message" or body not in excluded]
 
     if summaries:
         status = "ready"

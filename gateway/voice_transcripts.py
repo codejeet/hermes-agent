@@ -15,6 +15,46 @@ def extract_activation(text):
     return True, ' '.join(part for part in (before, after) if part)
 
 
+def gap_only_context(context, transcript, history):
+    """Project transcript candidates against THIS call's visible input only.
+
+    No global seen/consumed flag: another model or a clipped history may lack a
+    line. Match complete user lines, not substrings, summaries or assistant
+    paraphrases. Wake normalization mirrors admission; never change the request.
+    The caller supplies already-bounded history and the actually packed brief.
+    """
+    if not isinstance(context, dict):
+        return context
+    result = dict(context)
+    extra = result.pop("recent_voice_transcripts", None)
+    if not isinstance(extra, dict):
+        return result
+
+    def normalized(line):
+        return " ".join(extract_activation(line)[1].split())
+
+    visible = set()
+    texts = [transcript] + [row.get("content", "") for row in history
+                            if row.get("role") == "user" and not row.get("tool_calls")]
+    # Only verbatim user records in the bounded bridge text establish coverage.
+    # A summary containing similar words does not replace the user's exact line.
+    brief = result.get("text", "")
+    if isinstance(brief, str):
+        texts.extend(re.findall(
+            r"^\[(?:recent_supplied|message|recall_message):[^\]\n]+\] user: (.*?)"
+            r"(?=^\[(?:recent_supplied|message|recall_message|summary|recall_summary):"
+            r"|^(?:Recall|LCM summaries|Recent dialogue \(newest first\)):\n|\Z)",
+            brief, flags=re.M | re.S))
+    for text in texts:
+        if isinstance(text, str):
+            visible.update(normalized(line) for line in text.splitlines() if line.strip())
+    missing = [line for line in extra.get("lines", [])
+               if isinstance(line, str) and normalized(line) not in visible]
+    if missing:
+        result["recent_voice_transcripts"] = {**extra, "lines": missing}
+    return result
+
+
 class TranscriptWindow:
     def __init__(self, seconds=60, max_chars=12000):
         self.seconds = max(0, min(float(seconds), 120))

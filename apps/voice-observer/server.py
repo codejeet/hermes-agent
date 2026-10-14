@@ -1,8 +1,9 @@
 """Read-only, source-scoped voice work observer. Loopback + private Tailscale Serve.
 
-The saved-activity bridge reads ONLY explicit session IDs and their descendants.
-It never projects reasoning, system prompts, tool arguments or tool output bodies.
-Live registry snapshots supersede the saved bridge after gateway activation.
+The saved bridge reads explicit verified roots, exact-owner voice sessions and
+bounded descendants. It projects public assistant updates and structural tool names,
+never user/system worker prompts, reasoning, tool arguments or raw output bodies.
+Live snapshots and saved worker activity coexist; only live status proves liveness.
 """
 from __future__ import annotations
 import argparse
@@ -35,36 +36,203 @@ def unpack(value):
         return None
 
 
-def saved_jobs(db_path, allowed):
-    allowed = [s for s in allowed if isinstance(s, str)][:32]
-    if not allowed:
+OWNER_FIELDS = ('profile', 'platform', 'chat_id', 'user_id', 'thread_id',
+                'scope_id', 'parent_chat_id', 'user_id_alt', 'chat_id_alt')
+SESSION_FIELDS = 'id,parent_session_id,started_at,ended_at,end_reason'
+SOURCE_FIELDS = ('source', 'user_id', 'session_key', 'chat_id', 'thread_id', 'origin_json')
+
+
+def owner_values(owner):
+    if not isinstance(owner, dict) or set(owner) - set(OWNER_FIELDS):
+        return None
+    values = {key: owner.get(key, '') for key in OWNER_FIELDS}
+    if not all(isinstance(v, str) for v in values.values()):
+        return None
+    return values if all(values[k] for k in OWNER_FIELDS[:4]) else None
+
+
+def source_matches(row, owner, *, inherited=False):
+    """A lineage edge can inherit missing identity, but never override a conflict."""
+    data = dict(row)
+    for column, field in (('source','platform'), ('user_id','user_id'),
+                          ('chat_id','chat_id'), ('thread_id','thread_id')):
+        value = data.get(column)
+        if inherited and column == 'source' and value == 'subagent':
+            continue
+        if value not in (None, '') and value != owner[field]:
+            return False
+    origin = unpack(data.get('origin_json'))
+    if origin is None:
+        return inherited and data.get('origin_json') in (None, '')
+    if not isinstance(origin, dict):
+        return False
+    # Optional scope fields must match too, including independently present guild IDs.
+    for key in OWNER_FIELDS:
+        expected = owner[key]
+        if key == 'profile' and key not in origin:
+            continue  # Profile is established by the exact database path.
+        actual = origin.get(key) or ''
+        if key == 'scope_id' and not actual:
+            actual = origin.get('guild_id') or ''
+        if actual != expected:
+            return False
+    if origin.get('guild_id') and origin['guild_id'] != owner['scope_id']:
+        return False
+    return True
+
+
+def session_rows(c, allowed, owner, live_roots):
+    columns = {r['name'] for r in c.execute('PRAGMA table_info(sessions)')}
+    scoped = set(SOURCE_FIELDS) <= columns
+    selected = SESSION_FIELDS + (',' + ','.join(SOURCE_FIELDS) if scoped else '')
+    roots = {}
+    # A fresh exact-owner feed can explicitly authorize its own worker session.
+    # Never grant this from offline snapshots, guesses, or unscoped HTTP input.
+    candidates = list(dict.fromkeys([*live_roots, *allowed]))[:32]
+    if candidates:
+        marks = ','.join('?' for _ in candidates)
+        for row in c.execute(f'SELECT {selected} FROM sessions WHERE id IN ({marks}) LIMIT 32', candidates):
+            if row['id'] not in allowed and (not scoped or not owner or row['source'] != owner['platform']):
+                continue
+            # Explicit server-configured roots are source-verified legacy grants.
+            if owner is None or not scoped or source_matches(row, owner, inherited=True):
+                roots[row['id']] = row
+    if owner and scoped:
+        # Indexed/exact source query first, never a global voice-session scan.
+        rows = c.execute(f'''SELECT {selected} FROM sessions
+            WHERE source=? AND user_id=? AND chat_id=? AND COALESCE(thread_id,'')=?
+              AND (id GLOB 'voice_*' OR instr(session_key, ':voice-job:') > 0)
+            ORDER BY started_at DESC LIMIT 128''',
+            (owner['platform'], owner['user_id'], owner['chat_id'], owner['thread_id']))
+        for row in rows:
+            if source_matches(row, owner):
+                roots[row['id']] = row
+                if len(roots) >= 32:
+                    break
+    if owner and scoped:
+        # Exact routing keys are learned only from independently verified origins.
+        keys = list({r['session_key'] for r in roots.values()
+                     if r['session_key'] and source_matches(r, owner)})[:32]
+        if keys:
+            marks = ','.join('?' for _ in keys)
+            rows = c.execute(f'''SELECT {selected} FROM sessions
+                WHERE source=? AND session_key IN ({marks})
+                  AND (id GLOB 'voice_*' OR instr(session_key, ':voice-job:') > 0)
+                ORDER BY started_at DESC LIMIT 128''', [owner['platform'], *keys])
+            for row in rows:
+                if source_matches(row, owner):
+                    roots[row['id']] = row
+                    if len(roots) >= 32:
+                        break
+    sessions = dict(roots)
+    frontier = list(roots)
+    # Bound depth, breadth, rows and wall-clock time, preserving parents before children.
+    for _ in range(8):
+        if not frontier or len(sessions) >= 128:
+            break
+        marks = ','.join('?' for _ in frontier)
+        rows = c.execute(f'''SELECT {selected} FROM sessions
+            WHERE parent_session_id IN ({marks}) ORDER BY started_at DESC LIMIT ?''',
+            [*frontier, 128 - len(sessions)]).fetchall()
+        frontier = []
+        for row in rows:
+            if row['id'] in sessions:
+                continue
+            if owner and scoped and not source_matches(row, owner, inherited=True):
+                continue
+            sessions[row['id']] = row
+            frontier.append(row['id'])
+    return list(sessions.values())
+
+
+def tool_detail(name, args):
+    """Safe display targets, including the wrappers seen in Discord progress."""
+    from gateway.voice_jobs import _tool_detail, _activity_text
+    detail = _tool_detail(name, args)
+    if detail or not isinstance(args, dict):
+        return detail
+    if name in ('skill_view', 'tool_describe'):
+        return _activity_text(args.get('name'))
+    if name == 'tool_call':
+        target = _activity_text(args.get('name'))
+        inner = args.get('arguments')
+        action = _activity_text(inner.get('action')) if isinstance(inner, dict) else ''
+        return ' · '.join(p for p in (target, action) if p)
+    if name == 'web_extract' and isinstance(args.get('urls'), list):
+        return ' · '.join(filter(None, (_activity_text(u.split('?', 1)[0].split('#', 1)[0])
+            for u in args['urls'][:5] if isinstance(u, str))))[:400]
+    if name == 'todo' and isinstance(args.get('todos'), list):
+        return f"Updating {len(args['todos'])} task(s)"
+    return ''
+
+
+def merge_events(live, saved):
+    """Enrich one EXACT-session pair; never use content/timing to authorize a job.
+
+    Old callbacks lack call IDs, so adjacent same-tool events pair one-to-one.
+    Keep live times/identity/status and metadata, then add missing saved history.
+    No raw tool bodies enter either input.
+    """
+    def identity(event, source):
+        return event.get('id') or source + ':' + json.dumps([
+            event.get('at'), event.get('kind'), event.get('tool'), event.get('text')], ensure_ascii=True)
+
+    def family(event):
+        kind = event.get('kind')
+        return 'tool_completed' if kind == 'tool_failed' else kind
+
+    merged = [dict(e, id=identity(e, 'live')) for e in live]
+    used = set()
+    for event in saved:
+        candidates = []
+        for i, original in enumerate(live):
+            if i in used or family(original) != family(event):
+                continue
+            if not isinstance(original.get('at'), (int, float)) or not isinstance(event.get('at'), (int, float)):
+                continue
+            distance = abs(original['at'] - event['at'])
+            if family(event) in ('tool_started', 'tool_completed'):
+                match = original.get('tool') == event.get('tool') and distance < 2
+            else:
+                match = original.get('text') == event.get('text') and distance < 10
+            if match:
+                candidates.append((distance, i))
+        if candidates:
+            _, i = min(candidates)
+            used.add(i)
+            # Only enrich a generic start line. Never overwrite live errors/results.
+            tool = live[i].get('tool')
+            if event.get('kind') == 'tool_started' and live[i].get('text') in (f'Running {tool}.', f'Called {tool}.'):
+                merged[i]['text'] = event.get('text', merged[i]['text'])
+        else:
+            merged.append(dict(event, id=identity(event, 'saved')))
+    return sorted(merged, key=lambda e: e.get('at') or 0)[-512:]
+
+
+def saved_jobs(db_path, allowed, owner=None, live_roots=()):
+    allowed = list(dict.fromkeys(s for s in allowed if isinstance(s, str)))[:32]
+    if not allowed and not owner:
         return []
     with sqlite3.connect(f'file:{Path(db_path)}?mode=ro', uri=True, timeout=1) as c:
         c.row_factory = sqlite3.Row
         c.execute('PRAGMA query_only=ON')
         deadline = time.monotonic() + 0.5
         c.set_progress_handler(lambda: int(time.monotonic() > deadline), 5000)
-        placeholders = ','.join('?' for _ in allowed)
-        # Explicit lineage, not a global voice_* scan or prompt text matching.
-        sessions = c.execute(f'''WITH RECURSIVE permitted(id) AS (
-          SELECT id FROM sessions WHERE id IN ({placeholders})
-          UNION SELECT s.id FROM sessions s JOIN permitted p ON s.parent_session_id=p.id
-        ) SELECT s.id,s.parent_session_id,s.started_at,s.ended_at,s.end_reason
-          FROM sessions s JOIN permitted p ON s.id=p.id ORDER BY s.started_at DESC LIMIT 32''', allowed).fetchall()
+        sessions = session_rows(c, allowed, owner, live_roots)
         jobs = []
         for s in sessions:
             # No reasoning / system prompt / raw tool output columns are selected.
             rows = c.execute('''SELECT id,role,
-                CASE WHEN role IN ('user','assistant') THEN content ELSE NULL END AS content,
+                CASE WHEN role='assistant' THEN content ELSE NULL END AS content,
                 timestamp,tool_name,tool_calls,finish_reason,codex_message_items
-                FROM messages WHERE session_id=? ORDER BY id DESC LIMIT 160''', (s['id'],)).fetchall()[::-1]
-            root = s['id'] in allowed
-            request = 'Delegated thread'
-            if root:
-                first = c.execute("SELECT content FROM messages WHERE session_id=? AND role='user' ORDER BY id LIMIT 1", (s['id'],)).fetchone()
-                request = public_text(first[0], 1200) if first else 'Voice thread'
+                FROM messages WHERE session_id=? AND role IN ('assistant','tool')
+                ORDER BY id DESC LIMIT 160''', (s['id'],)).fetchall()[::-1]
+            root = not s['parent_session_id']
+            request = 'Voice worker' if root else 'Delegated worker'
             events, result = [], ''
             for row in rows:
+                # A past final response does not prove a resumed worker is finished.
+                result = ''
                 if row['role'] == 'assistant':
                     items = unpack(row['codex_message_items'])
                     visible = []
@@ -97,7 +265,12 @@ def saved_jobs(db_path, allowed):
                             fn = call.get('function', {}) if isinstance(call, dict) else {}
                             name = fn.get('name') if isinstance(fn, dict) else None
                             if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}', name):
-                                events.append({'kind':'tool_started','at':row['timestamp'],'text':f'Running {name}.','tool':name})
+                                args = fn.get('arguments')
+                                if isinstance(args, str):
+                                    args = unpack(args)
+                                detail = tool_detail(name, args)
+                                text = f'Called {name}.' + ('\n' + detail if detail else '')
+                                events.append({'kind':'tool_started','at':row['timestamp'],'text':text,'tool':name})
                 elif row['role'] == 'tool':
                     name = row['tool_name']
                     if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}', name):
@@ -105,7 +278,13 @@ def saved_jobs(db_path, allowed):
             status = 'completed' if result else 'observed'
             if s['end_reason'] in ('error', 'failed', 'cancelled', 'interrupted'):
                 status = 'cancelled' if s['end_reason'] in ('cancelled','interrupted') else 'failed'
-            jobs.append({'id':s['id'],'parent_id':s['parent_session_id'], 'request':request,'status':status,
+            public_goal = next((e['text'] for e in events if e['kind'] == 'commentary'), '')
+            if public_goal:
+                request = public_text(public_goal, 180)
+            jobs.append({'id':s['id'],'session_id':s['id'],
+                'parent_id':s['parent_session_id'], 'session_parent_id':s['parent_session_id'],
+                'kind':'voice_worker' if root else 'delegated_worker',
+                'request':request,'status':status,
                 'created_at':s['started_at'],'updated_at':events[-1]['at'] if events else s['started_at'],
                 'current_action':events[-1]['text'] if events and not result else '',
                 'finding':'','approach':'','blocker':'','result_summary':result,'events':events[-120:], 'source':'saved'})
@@ -123,20 +302,55 @@ def payload(config):
         live = live_feed(config)
     except (ImportError, OSError, ValueError):
         live = {'mode':'awaiting_activation','updated_at':None,'jobs':[]}
-    if live.get('mode') == 'live':
-        return {**live, 'notice':'Live voice thread feedback. Updates every second.'}
+    owner = owner_values(config.get('owner'))
+    # An exact profile home is part of authorization, not a display preference.
+    if 'owner' in config and (owner is None or owner['profile'] != str(config['home'])):
+        return {**live, 'notice':'Saved activity scope could not be verified.'}
     try:
-        saved = saved_jobs(Path(config['home'])/'state.db', config.get('saved_sessions', []))
+        allowed = list(config.get('saved_sessions', []))
+        live_roots = []
+        if owner is not None and live.get('mode') == 'live':
+            # The feed reader has already verified every owner field. Its actual
+            # runtime session IDs are provenance; request text never grants access.
+            live_roots = [j['session_id'] for j in live.get('jobs', [])
+                          if isinstance(j.get('session_id'), str)
+                          and re.fullmatch(r'[A-Za-z0-9_-]{1,160}', j['session_id'])][:32]
+        saved = saved_jobs(Path(config['home'])/'state.db', allowed, owner, live_roots)
     except sqlite3.Error:
-        return {'mode':'offline','updated_at':None,'jobs':[], 'notice':'The activity store is unavailable. Retrying automatically.'}
+        return {**live, 'saved_activity_error':'store_unavailable',
+            'notice':'Saved worker activity is unavailable. Live feedback is unchanged; retrying automatically.'}
+    labels = config.get('saved_labels', {})
+    for job in saved:
+        if job['id'] in labels:
+            job['request'] = public_text(labels[job['id']], 1200)
+    jobs: list[dict] = [dict(j, source='live') for j in live.get('jobs', [])]
+    saved_ids = {j['id'] for j in saved}
+    # Only explicit, independently authorized session identity can coalesce rows.
+    # Duplicate/ambiguous links fail closed; request text and timestamps are not IDs.
+    links = {}
+    for job in jobs:
+        sid = job.get('session_id')
+        if isinstance(sid, str) and sid in saved_ids:
+            links.setdefault(sid, []).append(job['id'])
+    linked = {sid: ids[0] for sid, ids in links.items() if len(ids) == 1}
+    by_id = {j['id']: j for j in jobs}
+    for job in jobs:
+        job['events'] = merge_events(job.get('events', []), [])
+    for job in saved:
+        if job['id'] in linked:
+            target = by_id[linked[job['id']]]
+            target['events'] = merge_events(target.get('events', []), job.get('events', []))
+            continue
+        job['parent_id'] = linked.get(job['parent_id'], job['parent_id'])
+        jobs.append(job)
+    updated = [j['updated_at'] for j in jobs if isinstance(j.get('updated_at'), (int,float))]
+    if live.get('mode') == 'live':
+        return {**live, 'jobs':jobs, 'updated_at':max([live.get('updated_at') or 0, *updated]),
+            'notice':'Live voice feedback plus public saved worker updates. Observed workers are not verified running.'}
     if saved:
-        labels = config.get('saved_labels', {})
-        for job in saved:
-            if job['id'] in labels:
-                job['request'] = public_text(labels[job['id']], 1200)
-        return {'mode':'saved_activity','updated_at':max(j['updated_at'] for j in saved),'jobs':saved,
-            'notice':'Saved activity is updating. The full live feed needs a gateway restart; older threads may not have a recorded final status.'}
-    return {**live,'notice':'Waiting for the live voice feed. Restart the gateway once, then start a voice task.'}
+        return {**live, 'mode':'saved_activity', 'updated_at':max(updated, default=None), 'jobs':jobs,
+            'notice':'Public saved worker updates. Observed does not mean running; full live feedback may need a gateway restart.'}
+    return {**live, 'notice':'Waiting for voice work. Saved worker updates appear when their source can be verified.'}
 
 
 def make_handler(config, html_path):

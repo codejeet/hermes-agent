@@ -27,6 +27,19 @@ Programmatic joins without an explicit approved inviter retain restricted intake
 
 ## Talking to Hermes
 
+Basic execution-location and generic status questions are answered directly from
+this speaker's current task records, before memory lookup or model routing. This
+includes “Are you using a background worker?” and “Any updates?” Queued work is
+not reported as running, and a background session is not proof of an additional
+nested sub-agent. Commands, mixed requests, named targets and more detailed
+questions still use normal routing. This local path does not remove provider
+latency from arbitrary conversation or from speech synthesis.
+
+- When you are the **only human in the connected call**, you can speak normally
+  without a wake word. Bots do not count. This is checked against current Discord
+  voice states for each turn; missing member identity or stale connections keep
+  the normal gate. Solo conversation does not leave a group follow-up grant when
+  someone else joins. Stop/mute and existing authorization still apply.
 - Activate with **computer**, **AI**, **thrembo**, **thrombo**, **frog**, or **pepe**.
   Common variants (`trembo`, `trimbo`, `trombo`, `thrembow`, `thrombow`, `peppy`) also match.
   A leading "hey", "ok", or "okay" is allowed. Matching is word-boundary aware.
@@ -43,11 +56,18 @@ Programmatic joins without an explicit approved inviter retain restricted intake
   seconds (`voice.prewake_history_seconds`), 24 utterances, and 12,000 characters.
   Consumed requests and cleared/stopped requests are not replayed. Follow-up
   speech after activation uses the ordinary same-speaker follow-up window.
-- Each activation also supplies the speaker's **last five transcript lines** from
-  the preceding two minutes (up to 4,000 characters), including already-handled
-  speech. These are labeled historical context, not new commands, and go to both
-  the fast reply and any work handoff. They do not replace the current request or
-  replay completed actions. This in-memory window is isolated by speaker, linked
+- Every admitted turn—explicit activation, follow-up, or wake-free solo speech—
+  checks the speaker's **last five transcript lines** from the preceding two
+  minutes (up to 4,000 characters) for gaps in the receiving model's context.
+  Only lines absent from that call's current request, bounded user history and
+  verbatim user records in its memory brief are added. Filtering runs separately
+  for fast replies, guest replies and work handoffs; it never marks a line
+  globally "seen." A line omitted or clipped in one call can still be supplied
+  there. Matching ignores wake-word/whitespace differences, not qualifiers;
+  summaries and assistant paraphrases do not establish verbatim coverage.
+  The memory brief also omits exact dialogue already sent as conversation history.
+  Added lines are historical context, not new commands: they do not replace the
+  current request or replay completed actions. This in-memory window is isolated by speaker, linked
   channel/thread, profile, live connection and stop/mute epoch; guests get only
   their own in-call lines. Stale-input echoes and speech while muted are excluded.
 - Unaddressed speech uses the selected STT provider but does not go to a general
@@ -58,6 +78,11 @@ Programmatic joins without an explicit approved inviter retain restricted intake
 - **Mute** is persistent; **unmute** restores output. Stopping/muting sound does
   not cancel accepted work. Pre-interruption jobs cannot start late audio.
 - Quick replies and independent investigations can run while another job is busy.
+  If the full router times out while busy, complete requests get one small,
+  tool-free independence check (up to three seconds, minimal reasoning). Only a
+  strict positive result starts a separate job. Short fragments, ambiguous or
+  dependent requests do not fail open into more work; narrow corrections still
+  steer the existing task. Normal router reasoning settings stay unchanged.
   Dependent requests wait on their prerequisites without holding the listener.
   Voice workers retain the real user's identity, source, permissions, and normal
   tool approvals; only their internal session/writer identity is separate.

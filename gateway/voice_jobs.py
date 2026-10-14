@@ -1,7 +1,8 @@
 """Bounded, owner-scoped evidence for live voice jobs.
 
-This is not a transcript or thinking-log store. Only intentionally public text
-and structural tool status may enter it. Authorization remains at the gateway;
+This is not a transcript or thinking-log store. Only intentionally public text,
+allowlisted execution details and structural tool status may enter it.
+Authorization remains at the gateway;
 keys/owners must be built from the verified source, never from model output.
 """
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import shlex
 import threading
 import time
 import uuid
@@ -34,6 +36,139 @@ def _public_text(value: Any, limit: int = 600) -> str:
     ):
         return "[Long or non-public detail omitted]"
     return redact_sensitive_text(value, force=True, redact_url_credentials=True).strip()[:limit]
+
+
+# These are display projections, not permission checks. Unknown tools/fields and
+# private sources stay structural-only. Never serialize arbitrary arguments.
+_PRIVATE_DETAIL = re.compile(
+    r"(?i)(?:\.hermes\b|\.env\b|\.ssh\b|\.aws\b|\.kube\b|"
+    r"\b(?:private|secrets?|credentials?|memories|sessions|system_prompt|"
+    r"reasoning_content|reasoning_delta)\b|\b(?:SOUL|MEMORY|USER)\.md\b|"
+    r"\b(?:config|auth)\.(?:yaml|yml|json|toml)\b|<think|<reasoning)"
+)
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+_DETAIL_FIELDS = {
+    "read_file": ("path",), "write_file": ("path",), "patch": ("path", "mode"),
+    "search_files": ("path", "pattern", "target"), "web_search": ("query",),
+    "browser_navigate": ("url",), "browser_click": ("ref",),
+    "browser_scroll": ("direction",), "browser_press": ("key",),
+    "process": ("action", "session_id"),
+}
+# Only complete numeric test/build summary lines may leave stdout. Even a test
+# runner can print private file contents, assertions, prompts or credentials.
+_OPERATIONAL_LINE = re.compile(
+    r"(?:[= ]*)?(?:\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|errors?|warnings?)"
+    r"(?:, \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|errors?|warnings?))*"
+    r" in \d+(?:\.\d+)?s(?: \([\d:]+\))?|"
+    r"Tests:\s+(?:\d+ (?:passed|failed|skipped|total)[, ]*)+|"
+    r"Test Suites:\s+(?:\d+ (?:passed|failed|skipped|total)[, ]*)+|"
+    r"Time:\s+\d+(?:\.\d+)?\s*s|"
+    r"(?:Build|Compilation) (?:succeeded|failed)\.?)(?:[= ]*)?"
+)
+
+
+def _activity_text(value, limit=400):
+    if not isinstance(value, str) or len(value) > 8192:
+        return ""
+    value = _ANSI.sub("", value)
+    value = "".join(c for c in value if c.isprintable() or c in "\n\t")
+    value = re.sub(
+        r"(?i)(--[\w-]*(?:key|token|password|passwd|secret|auth|cookie|credential)[\w-]*)(?:=|\s+)(?:'[^']*'|\"[^\"]*\"|\S+)",
+        r"\1=[redacted]", value,
+    )
+    # Redact before clipping so a cut token cannot escape recognition.
+    safe = _public_text(value, limit=8192)
+    if _PRIVATE_DETAIL.search(safe) or safe == "[Long or non-public detail omitted]":
+        return ""
+    return safe[:limit]
+
+
+def _terminal_detail(args):
+    command = args.get("command")
+    if not isinstance(command, str) or len(command) > 8192:
+        return "", False
+    if _PRIVATE_DETAIL.search(_public_text(command, limit=8192)):
+        return "", False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return "", False
+    if not words:
+        return "", False
+    executable = words[0].rsplit("/", 1)[-1]
+    # Shell scripts, inline interpreter programs, payloads and free text are
+    # bodies, not activity metadata. Show only a known executable in that case.
+    known = {"python", "python3", "pytest", "git", "npm", "pnpm", "yarn",
+             "node", "curl", "make", "ruff", "tsc", "cargo", "go"}
+    if executable not in known:
+        return "", False
+    if executable == "curl":
+        # Headers, request bodies, cookies and opaque option values are never
+        # shown. Endpoint URLs alone are enough to identify the network action.
+        urls = [w.split("?", 1)[0].split("#", 1)[0] for w in words[1:]
+                if w.startswith(("https://", "http://"))]
+        return _activity_text("curl " + " ".join(urls)), False
+    actions = {
+        "git": {"status", "diff", "log", "show", "branch", "rev-parse", "fetch", "pull", "push", "add"},
+        "npm": {"test", "run", "install", "ci"}, "pnpm": {"test", "run", "install", "build"},
+        "yarn": {"test", "run", "install", "build"}, "cargo": {"test", "build", "check", "fmt"},
+        "go": {"test", "build", "vet", "fmt"},
+    }
+    if executable in actions and (len(words) < 2 or words[1] not in actions[executable]):
+        return f"{executable} (arguments omitted)", False
+    unsafe = (any(c in command for c in "\n\r;|&<>`$") or
+              any(w in {"-c", "-e", "--eval", "-d", "--data", "--data-raw",
+                        "--data-binary", "--json", "-m", "--message", "-b",
+                        "--cookie", "-u", "--user"} or w.startswith(("--data=", "--json=", "--eval="))
+                  for w in words[1:]))
+    is_test = executable == "pytest" or (
+        executable in {"python", "python3"} and words[1:3] == ["-m", "pytest"])
+    # Python -m pytest is a module invocation, not an inline program.
+    if is_test and words[1:3] == ["-m", "pytest"]:
+        unsafe = any(c in command for c in "\n\r;|&<>`$") or any(
+            w in {"-c", "-e", "--eval"} for w in words[3:])
+    if unsafe or (executable in {"python", "python3", "node"} and not is_test):
+        return f"{executable} (arguments omitted)", False
+    is_build = (executable in {"npm", "pnpm", "yarn", "cargo", "go", "make", "tsc"}
+                and any(w in {"test", "build", "check"} for w in words[1:3]))
+    safe = _activity_text(command, 300)
+    workdir = _activity_text(args.get("workdir"), 80)
+    return (safe + (f" (cwd: {workdir})" if safe and workdir else "")), bool(safe and (is_test or is_build))
+
+
+def _tool_detail(name, args):
+    if type(args) is not dict:
+        return ""
+    if name == "terminal":
+        return _terminal_detail(args)[0]
+    # If a file lookup is private, don't leak its search pattern either.
+    path = args.get("path")
+    if isinstance(path, str) and _PRIVATE_DETAIL.search(path):
+        return ""
+    parts = []
+    for field in _DETAIL_FIELDS.get(name, ()):
+        value = _activity_text(args.get(field), 300)
+        if value:
+            parts.append(f"{field}: {value}")
+    return " · ".join(parts)[:400]
+
+
+def _output_excerpt(name, args, data):
+    if name != "terminal" or type(args) is not dict or not _terminal_detail(args)[1]:
+        return ""
+    output = data.get("output")
+    if not isinstance(output, str) or len(output) > 65536:
+        return ""
+    lines = []
+    for line in _ANSI.sub("", output).splitlines():
+        line = line.strip()
+        if len(line) <= 300 and _OPERATIONAL_LINE.fullmatch(line):
+            safe = _activity_text(line, 300)
+            if safe and safe not in lines:
+                lines.append(safe)
+            if len(lines) >= 8:
+                break
+    return "\n".join(lines)[:600]
 
 
 @dataclass(frozen=True)
@@ -84,7 +219,7 @@ class VoiceJobRegistry:
     read, hidden log hook or cancellation mechanism is used.
     """
 
-    def __init__(self, *, max_jobs_per_owner=12, max_jobs=128, max_events=32,
+    def __init__(self, *, max_jobs_per_owner=12, max_jobs=128, max_events=256,
                  retention_seconds=1800, clock: Callable[[], float] = time.time):
         if min(max_jobs_per_owner, max_jobs, max_events, retention_seconds) <= 0:
             raise ValueError("voice job bounds must be positive")
@@ -149,7 +284,8 @@ class VoiceJobRegistry:
             job_id, now = uuid.uuid4().hex[:16], self._clock()
             data = dict(id=job_id, request=_public_text(request), status="queued",
                         created_at=now, updated_at=now, finding="", current_action="",
-                        approach="", blocker="", result_summary="")
+                        approach="", blocker="", result_summary="",
+                        result_context="", latest_public_update="")
             job = _Job(owner, data, deque(maxlen=self._max_events))
             self._event(job, "queued", "Waiting for worker.")
             self._jobs[job_id] = job
@@ -205,6 +341,13 @@ class VoiceJobRegistry:
             if job.agent is not None and getattr(job.agent, "_pending_steer", None):
                 self._event(job, "steer_unconsumed", "Worker finished before consuming pending steering.")
             job.data["result_summary"] = _public_text(summary)
+            # Display summaries are deliberately short, but the fast lane needs
+            # outcomes/next steps near the END too, not only the first 600 chars.
+            context = _public_text(summary, limit=8192)
+            if len(context) > 4000:
+                context = context[:1900] + "\n[Middle omitted]\n" + context[-2000:]
+            job.data["result_context"] = context
+            job.data["narration_status"] = "pending" if context else "quiet"
             job.data["current_action"] = ""
             job.agent = None
             job.pending.clear()
@@ -213,6 +356,20 @@ class VoiceJobRegistry:
             # this flag without the job lock, so a long-lived worker must not
             # look like a terminal record with an old running timestamp.
             job.data["status"] = status
+            return True
+
+    def record_narration(self, owner, job_id, status) -> bool:
+        """Playback receipts, not guesses based on text delivery or synthesis."""
+        if status not in {"spoken", "quiet", "interrupted", "unavailable", "suppressed"}:
+            return False
+        job = self._get(owner, job_id)
+        if job is None:
+            return False
+        with job.lock:
+            if job.data["status"] not in _TERMINAL:
+                return False
+            job.data["narration_status"] = status
+            self._event(job, "narration", status)
             return True
 
     def steer(self, owner, job_id, text) -> dict:
@@ -265,6 +422,11 @@ class VoiceJobRegistry:
             if job.data["status"] != "queued":
                 raise ValueError("voice job worker was already started or finished")
             job.agent = agent
+            # Runtime identity, never prompt-derived; the exact-owner feed uses
+            # it to connect persisted descendant workers without text matching.
+            session_id = getattr(agent, 'session_id', None)
+            if isinstance(session_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,160}', session_id):
+                job.data['session_id'] = session_id
             job.data["status"] = "running"
             self._event(job, "running", "Worker started.")
             pending, job.pending = job.pending, []
@@ -277,6 +439,8 @@ class VoiceJobRegistry:
         def record(kind, text, **fields):
             with job.lock:
                 if job.data["status"] == "running":
+                    if kind == "commentary":
+                        job.data["latest_public_update"] = text
                     if kind in {"commentary", "tool_started", "tool_completed", "tool_failed"}:
                         job.data["current_action"] = text
                     self._event(job, kind, text, **fields)
@@ -286,20 +450,19 @@ class VoiceJobRegistry:
 
         def started(call_id, name, args, *extra, **kw):
             name = tool_name(name)
-            record("tool_started", f"Running {name}.", tool=name)
+            detail = _tool_detail(name, args)
+            record("tool_started", f"Running {name}: {detail}" if detail else f"Running {name}.", tool=name)
 
         def completed(call_id, name, args, result, *extra, **kw):
-            # Never retain args, snippets, stdout, content, error strings or
-            # arbitrary result fields. A bounded JSON parse yields ONLY scalars
-            # from an explicit structural allowlist; unknown outputs mean returned,
-            # NOT succeeded. This also covers private file/read/terminal tools.
+            # Unknown outputs mean returned, NOT succeeded. No error strings,
+            # file contents, session/skill bodies or arbitrary output fields.
             name = tool_name(name)
             data = result if type(result) is dict else {}
-            if isinstance(result, str) and len(result) <= 16384:
+            if isinstance(result, str) and len(result) <= 65536:
                 try:
                     parsed = json.loads(result)
                     data = parsed if type(parsed) is dict else {}
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     pass
             metadata = {}
             if type(data.get("exit_code")) is int:
@@ -308,12 +471,15 @@ class VoiceJobRegistry:
                 metadata["success"] = data["success"]
             failed = (data.get("success") is False or bool(data.get("error"))
                       or data.get("is_error") is True or metadata.get("exit_code", 0) != 0)
+            excerpt = _output_excerpt(name, args, data)
+            if excerpt:
+                metadata["output_excerpt"] = excerpt
             record("tool_failed" if failed else "tool_completed",
                    f"{name} reported an error." if failed else f"{name} returned.",
                    tool=name, **metadata)
 
         def commentary(text, *extra, **kw):
-            safe = _public_text(text)
+            safe = _public_text(text, limit=1200)
             if safe:
                 record("commentary", safe)
 

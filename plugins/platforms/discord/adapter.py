@@ -4207,6 +4207,44 @@ class DiscordAdapter(BasePlatformAdapter):
             and getattr(vc.channel, "id", None) == channel_id
         )
 
+    def is_solo_voice_participant(self, guild_id: int, user_id: int) -> bool:
+        """Prove the verified speaker is the only human in the current call.
+
+        This is wake admission, NOT authorization. Voice states include members
+        missing from the member cache; channel.members alone can look falsely
+        solo. Unknown identities/bot flags or a stale connection fail closed.
+        """
+        try:
+            user_id = int(user_id)
+            vc = getattr(self, "_voice_clients", {}).get(guild_id)
+            receiver = getattr(self, "_voice_receivers", {}).get(guild_id)
+            client = getattr(self, "_client", None)
+            if (user_id <= 0 or vc is None or receiver is None
+                    or receiver._vc is not vc or receiver._running is not True
+                    or vc.is_connected() is not True or client is None
+                    or client.is_ready() is not True):
+                return False
+            channel = vc.channel
+            guild = client.get_guild(guild_id)
+            if (guild is None or channel.guild is not guild
+                    or guild.unavailable is not False):
+                return False
+            states = channel.voice_states
+            if not isinstance(states, dict) or user_id not in states:
+                return False
+            humans = []
+            for member_id, state in states.items():
+                member = guild.get_member(member_id)
+                if (member is None or member.id != member_id
+                        or type(member.bot) is not bool
+                        or getattr(state.channel, "id", None) != channel.id):
+                    return False
+                if not member.bot:
+                    humans.append(member_id)
+            return humans == [user_id]
+        except (AttributeError, TypeError, ValueError):
+            return False
+
     def is_voice_participant_allowed(self, guild_id: int, user_id: int) -> bool:
         """Voice-only admission; a room invitation never changes text auth."""
         if self.voice_room_is_open(guild_id):

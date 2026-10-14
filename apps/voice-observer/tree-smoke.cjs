@@ -1,0 +1,45 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const assert=require('node:assert/strict');
+(async()=>{
+ const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH || '/usr/bin/google-chrome-stable',args:['--no-sandbox']});
+ try{
+ const page=await browser.newPage({viewport:{width:1600,height:1000}}), errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const url=process.env.VOICE_OBSERVER_URL || 'http://127.0.0.1:18192/';
+ await page.goto(url);await page.waitForSelector('.thread');
+ assert.equal(await page.locator('#tree-canvas').count(),1,'live view has a dedicated tree canvas');
+ assert.equal(await page.locator('#all-activity .root-title').innerText(),'Main live thread');
+ const liveCount=await page.locator('.tree-item').count();assert(liveCount>0);
+ await page.screenshot({path:'/tmp/voice-tree-live-desktop.png'});
+ const mk=(id,parent_id='',status='running')=>({id,parent_id,request:id,status,created_at:100,events:[{kind:'commentary',at:101,text:id+' activity'}]});
+ let fixture={mode:'live',jobs:[mk('leaf','worker'),mk('worker','task'),mk('task'),mk('other','','completed')]};
+ await page.route('**/api/threads',r=>r.fulfill({json:fixture}));await page.reload();await page.waitForSelector('[data-job-id="leaf"]');
+ const task=page.locator('.tree-item[data-job-id="task"]');
+ assert.equal(await task.locator('.tree-item[data-job-id="worker"] .tree-item[data-job-id="leaf"]').count(),1);
+ assert.equal(await page.locator('.tree-item[data-job-id="other"] .tree-item').count(),0);
+ await page.locator('.thread[data-job-id="task"]').click();
+ assert.equal(await page.locator('#timeline .event').count(),3,'parent feed includes descendant activity');
+ const collapse=task.locator(':scope > .node-wrap > .branch-toggle');await collapse.click();
+ assert.equal(await page.locator('.thread[data-job-id="worker"]').isVisible(),false);
+ await page.waitForTimeout(1200);assert.equal(await collapse.getAttribute('aria-expanded'),'false','collapse survives polling');await collapse.click();
+ await page.locator('#search').fill('leaf');assert.equal(await page.locator('.thread').count(),3);assert.equal(await task.getAttribute('data-context'),'true');
+ await page.locator('#search').fill('');await page.locator('#all-activity').click();
+ assert.equal(await page.locator('#timeline .event').count(),4);
+ await page.locator('#zoom-in').click();assert.equal(await page.locator('#zoom-level').innerText(),'110%');await page.locator('#zoom-reset').click();
+ const bounds=await page.locator('#tree-canvas').boundingBox();
+ await page.mouse.move(bounds.x+bounds.width-35,bounds.y+bounds.height-35);await page.mouse.down();await page.mouse.move(bounds.x+150,bounds.y+bounds.height-35,{steps:8});await page.mouse.up();
+ const pan=await page.locator('#tree-canvas').evaluate(e=>e.scrollLeft);assert(pan>0,'drag pans the canvas');await page.waitForTimeout(1100);assert.equal(await page.locator('#tree-canvas').evaluate(e=>e.scrollLeft),pan,'poll preserves canvas position');await page.locator('#zoom-reset').click();
+ await page.locator('.thread[data-job-id="task"]').click();fixture.jobs.push(mk('new leaf','worker'));await page.waitForSelector('.thread[data-job-id="new leaf"]');
+ assert.equal(await page.locator('.thread[data-job-id="task"]').getAttribute('aria-pressed'),'true','new worker preserves parent selection');assert.equal(await page.locator('#timeline .event').count(),4);
+ await page.locator('#pause').click();fixture.jobs[0].events.push({kind:'commentary',at:102,text:'paused update'});await page.waitForTimeout(1200);assert.equal(await page.locator('#timeline .event').count(),4);await page.locator('#pause').click();await page.waitForFunction(()=>document.querySelectorAll('#timeline .event').length===5);
+ await page.locator('#all-activity').click();await page.locator('#zoom-reset').click();
+ await page.screenshot({path:'/tmp/voice-tree-fixture-desktop.png'});
+ await page.setViewportSize({width:390,height:844});await page.waitForTimeout(100);
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ assert(await page.locator('#tree-canvas').evaluate(e=>e.clientHeight>150));
+ assert(await page.locator('#terminal-screen').evaluate(e=>e.clientHeight>120));
+ await page.screenshot({path:'/tmp/voice-tree-fixture-mobile.png'});
+ await page.unroute('**/api/threads');await page.reload();await page.waitForSelector('.thread');await page.screenshot({path:'/tmp/voice-tree-live-mobile.png'});
+ assert(await page.locator('#all-activity').evaluate(e=>{const r=e.getBoundingClientRect(),v=document.querySelector('#tree-canvas').getBoundingClientRect();return r.top>=v.top && r.bottom<=v.bottom && r.right<=v.right;}),'root fully visible on mobile opening');
+ assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,liveNodes:liveCount,checks:['live tree canvas','root','nested descendants','branch terminal','collapse preserved','ancestor search','root combined feed','zoom','mobile sizing','no JS errors']}));
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exit(1)});

@@ -51,6 +51,32 @@ async def test_steering_goes_to_existing_work_not_new_job(voice_config, monkeypa
     r._run_voice_job.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', ['queued', 'delivered'])
+async def test_successful_steering_ack_rotates_short_phrases(voice_config, monkeypatch, status):
+    r, a = setup_vc()
+    from gateway.session import SessionSource
+    from gateway.config import Platform
+    source = SessionSource(platform=Platform.DISCORD, chat_id=str(a._voice_text_channels[111]), user_id='42', chat_type='channel')
+    registry = r._voice_job_registry = VoiceJobRegistry()
+    owner = VoiceJobOwner.from_source(source, profile=str(r._resolve_profile_home_for_source(source)))
+    job = registry.create(owner, 'Research pricing')
+    steer = MagicMock(return_value={'status': status})
+    monkeypatch.setattr(registry, 'steer', steer)
+    monkeypatch.setattr('gateway.voice_director.VoiceDirector.route', AsyncMock(return_value=VoiceRoute('steer', '', False, '', job['id'])))
+    for _ in range(6):
+        await r._handle_voice_channel_input(111, 42, 'computer focus on annual pricing instead')
+        while r._background_tasks:
+            await asyncio.gather(*r._background_tasks)
+    assert steer.call_count == 6
+    assert steer.call_args.args[1] == job['id']
+    assert 'annual pricing' in steer.call_args.args[2]
+    r._run_voice_job.assert_not_awaited()
+    assert [call.args[1] for call in r._send_voice_reply.await_args_list] == [
+        'Got it.', 'Okay.', 'One moment.', 'Got it.', 'Okay.', 'One moment.',
+    ]
+
+
 def test_real_scribe_unicode_stop_punctuation():
     from gateway.voice_director import obvious_voice_control
     assert obvious_voice_control('Stop talking。') == 'stop'

@@ -38,11 +38,23 @@ test('selection persists across arrivals and falls back only when removed', () =
   assert.equal(core.selectId(jobs,'gone'), 'new');
   assert.equal(core.selectId([], 'gone'), null);
 });
-test('initial selection favors current work over completed workers', () => {
-  const jobs=[{id:'done',status:'completed'}, {id:'saved',status:'observed'}, {id:'working',status:'running'}];
-  assert.equal(core.selectId(jobs,null),'working');
-  assert.equal(core.selectId(jobs.slice(0,2),null),'saved');
-  assert.equal(core.selectId(jobs,'done'),'done');
+test('initial selection shows the newest thread regardless of status or feed order', () => {
+  const jobs=[{id:'old',status:'running',created_at:1}, {id:'new',status:'completed',created_at:3}, {id:'middle',status:'observed',created_at:2}];
+  assert.equal(core.selectId(jobs,null),'new');
+});
+test('new arrivals switch selection while ordinary updates preserve manual choices', () => {
+  const previous=[{id:'old',created_at:1},{id:'recent',created_at:2}];
+  const jobs=[...previous,{id:'new',created_at:3}];
+  assert.equal(core.selectId(jobs,'old',previous),'new');
+  assert.equal(core.selectId(jobs,'all-activity',previous),'new');
+  assert.equal(core.selectId(jobs,'old',jobs),'old');
+  assert.equal(core.selectId(jobs,'all-activity',jobs),'all-activity');
+  assert.equal(core.selectId([...jobs,{id:'historical',created_at:0}],'old',jobs),'old');
+  assert.equal(core.selectId(jobs,'gone',jobs),'new');
+});
+test('tool activity is enabled on first load with a matching accessible toggle', () => {
+  assert.match(html, /showTools:true/);
+  assert.match(html, /id="show-tools"[^>]*aria-pressed="true">Hide tool activity/);
 });
 test('events are chronological with stable equal-time order and no input mutation', () => {
   const jobs = [{id:'a',request:'A',events:[{at:3,text:'last'},{at:1,text:'first'},{at:3,text:'tie'}]}];
@@ -71,12 +83,41 @@ test('missing optional source follows saved feed mode, never invents live source
   const data=core.normalize({mode:'saved_activity',jobs:[{id:'saved'}]});
   assert.equal(data.jobs[0].source,'saved');
 });
-test('default activity emphasizes public updates while tool activity stays available', () => {
+test('tool activity can still be hidden without hiding failures', () => {
   const events=[{kind:'commentary'},{kind:'tool_started'},{kind:'tool_completed'},{kind:'completed'},{kind:'tool_failed'}];
   assert.deepEqual(plain(core.visibleEvents(events,false).map(e=>e.kind)),['commentary','completed','tool_failed']);
   assert.equal(core.visibleEvents(events,true).length,5);
 });
 
+test('rolling feed retains entries evicted by the backend window without duplicates', () => {
+  const old=[{id:'a',events:[{at:1,kind:'commentary',text:'first'},{at:2,kind:'tool_started',text:'second'}]}];
+  const next=[{id:'a',status:'running',events:[{at:2,kind:'tool_started',text:'second'},{at:3,kind:'commentary',text:'third'}]}];
+  const merged=core.mergeHistory(old,next);
+  assert.deepEqual(plain(merged[0].events.map(e=>e.text)),['first','second','third']);
+  assert.equal(merged[0].status,'running');
+  assert.equal(core.eventsFor(old)[1].key,core.eventsFor(next)[0].key);
+  assert.equal(core.mergeHistory(old,next,2)[0].events.length,2);
+});
+test('delayed detail enriches the same stable event rather than duplicating its generic line', () => {
+  const normalize=text=>core.normalize({mode:'live',jobs:[{id:'worker',events:[{id:'call-1',at:1,kind:'tool_started',tool:'read_file',text}]}]}).jobs;
+  const before=normalize('Running read_file.'), after=normalize('Called read_file.\npath: src/widget.py');
+  const merged=core.mergeHistory(before,after);
+  assert.equal(merged[0].events.length,1);
+  assert.match(merged[0].events[0].text,/widget.py/);
+  assert.equal(core.eventsFor(before)[0].key,core.eventsFor(after)[0].key);
+});
+test('sanitized output excerpts survive normalization and are rendered as terminal text', () => {
+  const data=core.normalize({mode:'live',jobs:[{id:'worker',events:[{kind:'tool_completed',text:'terminal returned.',output_excerpt:'12 passed in 0.8s',raw_output:'PRIVATE'}]}]});
+  assert.equal(data.jobs[0].events[0].output_excerpt,'12 passed in 0.8s');
+  assert.equal(data.jobs[0].events[0].raw_output,undefined);
+  assert.match(html,/event\.output_excerpt/);
+});
+test('terminal follows the bottom but never pulls the user out of scrollback', () => {
+  assert.equal(core.shouldFollow({scrollTop:900,scrollHeight:1400,clientHeight:500}),true);
+  assert.equal(core.shouldFollow({scrollTop:100,scrollHeight:1400,clientHeight:500}),false);
+  assert.match(html,/id="terminal-screen"/);
+  assert.match(html,/id="follow"[^>]*aria-pressed="true"/);
+});
 test('UI uses text nodes, same-origin polling, accessible controls and no external dependencies', () => {
   assert.doesNotMatch(html, /\.innerHTML\s*=|insertAdjacentHTML|document\.write|<script[^>]+src=|<link[^>]+href=/);
   assert.match(html, /textContent/);

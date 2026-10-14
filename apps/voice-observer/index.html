@@ -14,20 +14,75 @@
 @media(min-width:1500px){.workspace{grid-template-columns:340px minmax(0,1fr)}}
 @media(max-width:700px){.topbar{padding:16px 18px;gap:12px}.brand{font-size:9px}h1{font-size:21px}.subtitle{font-size:12px}.controls{gap:9px;align-items:flex-end;flex-direction:column}.controls button{min-height:36px;font-size:12px;padding:6px 11px}.connection{font-size:11px}.banner{padding:9px 18px;font-size:11px}.workspace{display:flex;flex-direction:column}.sidebar{border-right:0;border-bottom:1px solid var(--line);max-height:38%;min-height:200px}.sidebar-tools{padding:12px 14px 8px;display:grid;grid-template-columns:1fr 1fr;gap:8px}.section-label{display:none}.filters{margin:0}.filters button{min-height:44px}.all-activity{margin:0 14px 5px;min-height:36px;padding:5px 10px}.thread-list{padding:0 9px 7px}.thread{min-height:66px;padding:8px 10px}.thread-title{-webkit-line-clamp:1}.thread-meta{margin-top:6px}.sidebar-footer{display:none}.main{flex:1;padding:24px 20px 55px}.request{font-size:21px}.summary-item{grid-template-columns:1fr;gap:7px}.summary-item h3{font-size:10px}.detail-meta{font-size:11px;gap:8px 12px}.empty{padding:15px 0;min-height:0}.event-thread{min-height:44px}.timeline-heading button{min-height:44px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+/* Terminal-first view: the log owns the available space. */
+.main{padding:18px 24px;overflow:hidden;display:flex;flex-direction:column}.content{width:100%;max-width:none;min-height:0;flex:1;display:flex;flex-direction:column}#detail{min-height:0;flex:1;display:flex;flex-direction:column}.request{font-size:17px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.eyebrow{margin-bottom:7px}.detail-meta{margin:8px 0 10px;font-size:11px}#parent-worker{font-size:11px;min-height:24px;padding:2px 6px}.summary-disclosure{font-size:12px;color:var(--muted);margin:0 0 8px}.summary-disclosure>summary{cursor:pointer;padding:6px 0}.summary-disclosure[open]{max-height:30%;overflow:auto}.summary{margin-bottom:8px}.summary-item{padding:8px 0}.timeline-heading{margin:6px 0 8px;flex-wrap:wrap}.timeline-heading>div{display:flex;gap:6px;flex-wrap:wrap}.timeline-subtitle{margin:0 0 8px;font-size:11px}.terminal-screen{min-height:0;flex:1;overflow:auto;overflow-anchor:none;background:#0b0f10;border:1px solid var(--line);border-radius:5px;padding:12px 16px;scrollbar-gutter:stable;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}.event{border:0;border-bottom:1px solid #1b2526;padding:8px 0;margin:0;font-size:12px;line-height:1.6}.event:before{display:none}.event-head{gap:9px;font-family:inherit;font-size:10px;opacity:.85;margin-bottom:3px}.event-kind{color:#b4d6be;text-transform:uppercase}.event-body{font:inherit;font-size:12px;line-height:1.65;margin:0;color:#d7e2de;white-space:pre-wrap;overflow-wrap:anywhere}.event-extra{color:#aac7bd}.event-thread{font-size:11px;padding:0;min-height:26px;max-width:100%;text-align:left;white-space:normal}.thread[data-worker="true"] .thread-title:before{content:"↳ Worker · ";color:var(--accent)}
+@media(max-width:700px){.main{padding:12px;min-height:230px}.request{font-size:14px;-webkit-line-clamp:1}.detail-meta{gap:5px 10px;margin:5px 0}.timeline-heading{gap:6px}.timeline-heading button{min-height:36px;padding:5px 8px;font-size:11px}.terminal-screen{padding:8px 10px}.sidebar{max-height:30%;min-height:165px}.summary-disclosure{margin-bottom:0}.eyebrow{font-size:9px}.timeline-subtitle{display:none}}
+/* Connected canvas: conversation root → task branches → delegated leaves. */
+.workspace{grid-template-columns:minmax(0,1fr) minmax(360px,38%)}
+.sidebar{background:#111718;max-height:none;min-height:0;overflow:hidden}
+.sidebar-tools{padding:16px 20px 12px;display:grid;grid-template-columns:minmax(120px,1fr) auto;gap:10px}
+.section-label{display:flex;grid-column:1/-1;margin:0 0 2px}.filters{margin:0}.filters button{padding:5px 12px}
+.canvas-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 20px 12px;color:var(--muted);font-size:11px}
+.canvas-toolbar .zoom-controls{display:flex;align-items:center;gap:5px}.canvas-toolbar button{min-height:32px;padding:4px 10px}.canvas-toolbar output{width:40px;text-align:center;font-variant-numeric:tabular-nums}
+.tree-canvas{flex:1;min-height:0;overflow:auto;position:relative;cursor:grab;background-image:radial-gradient(#314143 1px,transparent 1px);background-size:20px 20px;scrollbar-gutter:stable;overflow-anchor:none}
+.tree-canvas.dragging{cursor:grabbing;user-select:none}.tree-stage{display:flex;align-items:center;width:max-content;min-width:100%;min-height:100%;padding:32px;zoom:1}
+.root-wrap{position:relative;flex:none;width:230px}.all-activity{display:block;margin:0;padding:18px;width:230px;min-height:130px;border:1px solid #739d88;border-radius:12px;background:#1c3028;text-align:left;box-shadow:0 8px 28px #0003}
+.all-activity[aria-pressed="true"]{border-color:#c3f3d5;box-shadow:0 0 0 3px #b4d6be22;background:#243b30}
+.root-kicker{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:#b4d6be;margin-bottom:10px}.root-title{display:block;font-size:18px;font-weight:600;letter-spacing:-.02em}.root-subtitle{display:block;font-size:11px;line-height:1.5;color:#b0c7bc;margin-top:9px}.root-count{display:block;font-size:10px;color:#b4d6be;margin-top:12px}
+.thread-list,.tree-children{list-style:none;margin:0 0 0 40px;padding:0;overflow:visible;flex:none;position:relative;scrollbar-gutter:auto}
+.thread-list:before,.tree-children:before{content:"";position:absolute;width:20px;border-top:1px solid #58746b;left:-40px;top:50%}
+.thread-list:empty:before{display:none}.tree-item{position:relative;display:flex;align-items:center;padding:10px 0;margin:0}
+.tree-item:before{content:"";position:absolute;left:-20px;width:20px;top:50%;border-top:1px solid #58746b}
+.tree-item:after{content:"";position:absolute;left:-20px;top:0;bottom:0;border-left:1px solid #58746b}
+.tree-item:first-child:after{top:50%}.tree-item:last-child:after{bottom:50%}.tree-item:only-child:after{display:none}
+.node-wrap{width:238px;flex:none;position:relative}.thread{margin:0;min-height:120px;padding:13px 15px;border:1px solid #3e5050;border-radius:10px;background:#192324;box-shadow:0 5px 16px #0002}
+.thread:hover{border-color:#75988a;background:#202f2c}.thread[aria-pressed="true"]{border-color:#b4d6be;background:#263a31;box-shadow:0 0 0 2px #b4d6be22}.thread[data-status="running"]{border-left:3px solid #a0e5b8}.thread[data-status="failed"]{border-left:3px solid var(--danger)}
+.node-kind{display:flex;justify-content:space-between;gap:8px;color:#9cb9ab;font-size:9px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:9px}.node-kind .node-number{color:#7f9991}.thread-title{font-size:13px;font-weight:500;line-height:1.45;-webkit-line-clamp:2}.thread[data-worker="true"] .thread-title:before{content:none}.thread-meta{font-size:10px;margin-top:10px;align-items:center}.thread-time{font-size:9px;text-align:right}.tree-item[data-context="true"]>.node-wrap .thread{border-style:dashed}.branch-toggle{display:block;min-height:30px;width:100%;margin-top:5px;padding:4px 8px;border:0;border-radius:5px;font-size:10px;color:#9eb9ac;text-align:left}.branch-toggle:hover{background:#273c31}
+.canvas-empty{padding:0 20px;color:var(--muted);font-size:12px;line-height:1.6;max-width:220px}.sidebar-footer{padding:9px 20px;font-size:10px;border-top:1px solid var(--line)}
+.main{padding:18px;min-width:0;background:#131718}.request{font-size:16px;-webkit-line-clamp:3}.summary-item{grid-template-columns:95px minmax(0,1fr)}.terminal-screen{padding:10px 12px}.event-thread{line-height:1.5;color:#a6d4b7}.timeline-heading h2{font-size:12px}.timeline-heading button{padding:5px 8px;font-size:10px}.topbar{padding:17px 24px}.subtitle{font-size:12px}
+@media(min-width:1500px){.workspace{grid-template-columns:minmax(0,1fr) minmax(390px,35%)}}
+@media(max-width:1000px){.workspace{display:flex;flex-direction:column}.sidebar{height:52%;max-height:none;min-height:260px;flex:none;border-right:0;border-bottom:1px solid var(--line)}.main{flex:1;min-height:0}.sidebar-tools{padding:10px 14px 8px}.section-label{display:none}.canvas-toolbar{padding:0 14px 8px}.sidebar-footer{display:none}.tree-stage{padding:22px}.thread{min-height:105px}.all-activity{min-height:120px}.request{-webkit-line-clamp:1}.timeline-subtitle{display:none}}
+@media(max-width:700px){.topbar{padding:12px 16px}.subtitle{font-size:11px}.banner{padding:7px 16px}.sidebar{height:50%;min-height:235px}.sidebar-tools{grid-template-columns:minmax(0,1fr) auto;gap:7px}.filters button{padding:5px 8px;font-size:11px}.canvas-toolbar{font-size:10px}.canvas-toolbar button{min-height:32px}.main{padding:10px}.root-wrap,.all-activity{width:190px}.node-wrap{width:210px}.tree-stage{padding:20px}.thread-title{-webkit-line-clamp:2}.thread-meta{margin-top:8px}.summary-item{grid-template-columns:1fr}.controls{gap:7px}.terminal-screen{padding:6px 10px}}
+/* Keep the root in the opening viewport, even with a tall history. */
+.tree-stage{align-items:flex-start}.root-wrap{margin-top:10px}.thread-list:before{top:83px}
+@media(max-width:700px){
+ .tree-stage{flex-direction:column;padding:14px 20px}.root-wrap{margin:0 0 20px;width:280px}.all-activity{width:280px;min-height:0;padding:12px 15px}.root-kicker{margin-bottom:5px;font-size:9px}.root-title{font-size:16px}.root-subtitle{margin-top:5px}.root-subtitle br{display:none}.root-subtitle br:after{content:" · "}.root-count{margin-top:6px}
+ .thread-list{margin-left:20px}.thread-list:before{left:-20px;top:-20px;height:20px;width:0;border-top:0;border-left:1px solid #58746b}.thread-list>.tree-item:first-child:after{top:0}.node-wrap{width:260px}
+ .tree-item{display:block;padding:0 0 14px}.tree-item:before{top:52px}.tree-item:after{top:0}.tree-item:first-child:after{top:52px}.tree-item:last-child:after{bottom:auto;height:52px}.tree-item:only-child:after{display:block;top:0;height:52px}
+ .tree-children{margin:14px 0 0 20px}.tree-children:before{left:-20px;top:-14px;height:14px;width:0;border-top:0;border-left:1px solid #58746b}.tree-children>.tree-item:first-child:after{top:0}
+}
+#show-completed{display:flex;align-items:center;gap:7px;border:0;padding:4px 0;font-size:11px;white-space:nowrap}
+.switch-track{display:inline-block;width:28px;height:16px;border-radius:9px;background:#4b5553;padding:2px;flex:none}
+.switch-track:before{content:"";display:block;width:12px;height:12px;border-radius:50%;background:#e9eeeb}
+#show-completed[aria-checked="true"] .switch-track{background:#739d88}
+#show-completed[aria-checked="true"] .switch-track:before{transform:translateX(12px)}
+/* Fade only each card, not nested containers (which would multiply opacity). */
+.node-wrap:hover,.node-wrap:focus-within{opacity:1!important}
+@media(prefers-reduced-motion:reduce){.node-wrap{opacity:1!important}}
+/* Manual folding remains available for active branches. */
+.node-wrap[data-collapsed="true"] .thread{min-height:54px;height:54px;padding:8px 42px 8px 12px}
+.node-wrap[data-collapsed="true"] .node-kind,.node-wrap[data-collapsed="true"] .thread-time{display:none}
+.node-wrap[data-collapsed="true"] .thread-title{display:block;white-space:nowrap;text-overflow:ellipsis;font-size:12px}
+.node-wrap[data-collapsed="true"] .thread-meta{margin-top:3px;font-size:9px}
+.node-wrap[data-collapsed="true"] .branch-toggle{position:absolute;right:3px;top:5px;margin:0;width:34px;min-height:44px;padding:0;text-align:center;font-size:17px}
+@media(max-width:700px){.tree-item[data-collapsed="true"]:before{top:27px}.tree-item[data-collapsed="true"]:first-child:after{top:27px}.tree-item[data-collapsed="true"]:last-child:after{height:27px}.tree-item[data-collapsed="true"]:only-child:after{top:0;height:27px}}
 </style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to thread details</a>
 <header class="topbar">
- <div><div class="brand">THREMBO</div><h1>Live threads</h1><p class="subtitle">Voice work, as it happens.</p></div>
+ <div><div class="brand">THREMBO</div><h1>Live thread tree</h1><p class="subtitle">One conversation. Every branch of work.</p></div>
  <div class="controls"><div class="connection" id="connection"><span class="dot" aria-hidden="true"></span><span id="connection-label">Connecting</span></div><button id="pause" type="button" aria-pressed="false">Pause updates</button></div>
 </header>
 <div class="banner"><p id="notice" role="status" aria-live="polite">Connecting to your thread feed…</p><button id="retry" hidden type="button">Retry now</button></div>
 <div class="workspace">
- <aside class="sidebar" aria-label="Threads">
+ <aside class="sidebar" aria-label="Live worker tree">
   <div class="sidebar-tools"><h2 class="section-label">Threads <span class="count" id="thread-count">—</span></h2><label class="sr-only" for="search">Search thread requests</label><input id="search" type="search" placeholder="Search threads" autocomplete="off"><div class="filters" role="group" aria-label="Filter threads"><button type="button" data-filter="all" aria-pressed="true">All</button><button type="button" data-filter="active" aria-pressed="false">Active</button><button type="button" data-filter="finished" aria-pressed="false">Finished</button></div></div>
-  <button class="all-activity" id="all-activity" type="button" aria-pressed="false"><span>All activity</span><span aria-hidden="true">↗</span></button>
-  <nav class="thread-list" id="thread-list" aria-label="Select a thread"><p class="list-empty" id="list-empty">Loading threads…</p></nav>
+  <div class="canvas-toolbar"><button id="show-completed" type="button" role="switch" aria-checked="false"><span class="switch-track" aria-hidden="true"></span>Show completed</button><div class="zoom-controls"><button id="zoom-out" type="button" aria-label="Zoom out">−</button><output id="zoom-level" aria-label="Canvas zoom">100%</output><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-reset" type="button">Reset</button></div></div>
+  <nav class="tree-canvas" id="tree-canvas" aria-label="Conversation and worker branches" tabindex="0"><div class="tree-stage" id="tree-stage">
+   <div class="root-wrap"><button class="all-activity" id="all-activity" type="button" aria-pressed="false"><span class="root-kicker">◉ Conversation root</span><span class="root-title">Main live thread</span><span class="root-subtitle">All worker activity in this conversation.</span><span class="root-count" id="root-count">Connecting…</span></button></div>
+   <ul class="thread-list" id="thread-list" aria-label="Task branches"></ul><p class="canvas-empty" id="list-empty">Loading threads…</p>
+  </div></nav>
   <footer class="sidebar-footer"><div>Updates every second · times are local</div><div id="last-update">Waiting for the feed</div></footer>
  </aside>
  <main class="main" id="main" tabindex="-1" aria-label="Thread details">
@@ -35,18 +90,18 @@
    <section class="empty" id="empty"><div class="eyebrow">Thread feed</div><h2 id="empty-title">Connecting to your work</h2><p id="empty-copy">Requests, progress and feedback will appear here.</p></section>
    <article id="detail" hidden>
     <div class="eyebrow" id="detail-eyebrow">Voice request</div><h2 class="request" id="request"></h2>
-    <div class="detail-meta"><span class="status" id="job-status"></span><span id="job-created"></span><span id="job-updated"></span><span id="job-source"></span></div>
-    <section class="summary" aria-label="Thread summary" id="summary">
+    <div class="detail-meta"><span class="status" id="job-status"></span><span id="job-created"></span><span id="job-updated"></span><span id="job-source"></span><button id="parent-worker" type="button" hidden></button></div>
+    <details class="summary-disclosure"><summary>Thread summary</summary><section class="summary" aria-label="Thread summary" id="summary">
      <div class="summary-item" id="field-current_action" hidden><h3>Current action</h3><p></p></div>
      <div class="summary-item" id="field-approach" hidden><h3>Approach</h3><p></p></div>
      <div class="summary-item" id="field-finding" hidden><h3>Finding</h3><p></p></div>
      <div class="summary-item blocker" id="field-blocker" hidden><h3>Blocker</h3><p></p></div>
      <div class="summary-item" id="field-result_summary" hidden><h3>Result</h3><p></p></div>
      <div class="summary-item feedback" id="field-feedback" hidden><h3>To conversation</h3><p></p></div>
-    </section>
-    <div class="timeline-heading"><h2 id="timeline-title">Activity</h2><div><button id="show-tools" type="button" aria-pressed="false">Show tool activity</button> <button id="latest" type="button">Latest ↓</button></div></div>
-    <p class="timeline-subtitle" id="timeline-subtitle">Progress updates and results, oldest first.</p>
-    <ol class="timeline" id="timeline" aria-label="Chronological activity"></ol><p class="timeline-empty" id="timeline-empty">No activity reported yet.</p>
+    </section></details>
+    <div class="timeline-heading"><h2 id="timeline-title">Terminal feed</h2><div><button id="follow" type="button" aria-pressed="true">Following live</button><button id="show-tools" type="button" aria-pressed="true">Hide tool activity</button> <button id="latest" type="button">Latest ↓</button></div></div>
+    <p class="timeline-subtitle" id="timeline-subtitle">Worker progress, commands and results. Scroll up to read; jump to latest to follow.</p>
+    <div class="terminal-screen" id="terminal-screen" tabindex="0" role="region" aria-label="Scrolling worker terminal"><ol class="timeline" id="timeline" aria-label="Chronological activity"></ol><p class="timeline-empty" id="timeline-empty">Waiting for worker activity…</p></div>
    </article>
   </div>
  </main>
@@ -71,7 +126,7 @@ globalThis.ThreadCore = (() => {
    for (const key of ['request','current_action','finding','approach','blocker','result_summary','parent_id']) out[key] = str(job[key]);
    out.events = (Array.isArray(job.events)?job.events:[]).filter(e => e && typeof e === 'object').map(e => {
     const event = {at:stamp(e.at)};
-    for (const key of ['kind','text','tool','finding','current_action','approach','blocker']) event[key] = str(e[key]);
+    for (const key of ['id','kind','text','tool','finding','current_action','approach','blocker','output_excerpt']) event[key] = str(e[key]);
     if (typeof e.success === 'boolean') event.success = e.success;
     if (Number.isFinite(e.exit_code)) event.exit_code = e.exit_code;
     return event;
@@ -84,10 +139,87 @@ globalThis.ThreadCore = (() => {
   const q = query.trim().toLocaleLowerCase();
   return jobs.filter(j => (filter==='all' || (filter==='active' ? ['queued','running'] : ['completed','failed','cancelled']).includes(j.status)) && (!q || [j.request,j.id].join(' ').toLocaleLowerCase().includes(q)));
  }
- function selectId(jobs,id) {return id==='all-activity' || jobs.some(j=>j.id===id) ? id : jobs.find(j=>['queued','running'].includes(j.status))?.id || jobs.find(j=>j.status==='observed')?.id || jobs[0]?.id || null;}
- function eventsFor(jobs) {
-  return jobs.flatMap(job => (job.events || []).map((event,index) => ({...event,jobId:job.id,request:job.request,key:JSON.stringify([job.id,event.at,event.kind,event.text,index])}))).sort((a,b)=>(a.at??Infinity)-(b.at??Infinity));
+ function selectId(jobs,id,previousJobs=jobs) {
+  const newest=list=>list.reduce((best,j)=>!best || (j.created_at??-Infinity)>(best.created_at??-Infinity)?j:best,null);
+  const roots=list=>list.filter(j=>!j.parent_id || !list.some(p=>p.id===j.parent_id));
+  const latest=newest(roots(jobs)), previousLatest=newest(roots(previousJobs));
+  if(latest && !previousJobs.some(j=>j.id===latest.id) && (!previousLatest || (latest.created_at??-Infinity)>=(previousLatest.created_at??-Infinity)))return latest.id;
+  return id==='all-activity' || jobs.some(j=>j.id===id) ? id : latest?.id || null;
  }
+ function buildTree(jobs,filter='all',query='') {
+  const nodes=new Map(jobs.map(job=>[job.id,{job,children:[],context:false,orphan:false}]));
+  const parents=new Map();
+  for(const job of jobs){
+   const seen=new Set([job.id]);let at=job.parent_id, cycle=false;
+   while(at && nodes.has(at)){if(seen.has(at)){cycle=true;break;}seen.add(at);at=nodes.get(at).job.parent_id;}
+   const parent=!cycle && nodes.has(job.parent_id)?job.parent_id:null;
+   parents.set(job.id,parent);nodes.get(job.id).orphan=Boolean(job.parent_id && !parent);
+  }
+  const matches=new Set(filterJobs(jobs,filter,query).map(j=>j.id)), keep=new Set(matches);
+  for(const id of matches){let at=parents.get(id);while(at){keep.add(at);at=parents.get(at);}}
+  const roots=[];
+  for(const job of jobs){if(!keep.has(job.id))continue;const node=nodes.get(job.id);node.context=!matches.has(job.id);const parent=parents.get(job.id);(parent?nodes.get(parent).children:roots).push(node);}
+  return roots;
+ }
+ function branchJobs(jobs,id){
+  const keep=new Set([id]);let changed=true;
+  while(changed){changed=false;for(const j of jobs)if(keep.has(j.parent_id)&&!keep.has(j.id)){keep.add(j.id);changed=true;}}
+  return jobs.filter(j=>keep.has(j.id));
+ }
+ const COMPLETED_LINGER_SECONDS=240;
+ function syncCompletionTimes(jobs,previousJobs,times,now=Date.now()/1000){
+  const previous=new Map(previousJobs.map(j=>[j.id,j])), next=new Map();
+  for(const job of jobs){
+   if(job.status!=='completed')continue;
+   const old=previous.get(job.id);
+   // Capture the transition once: enrichment and polling must not restart the fade.
+   const at=old?.status==='completed' && times.has(job.id)?times.get(job.id):old?now:stamp(job.updated_at)??now;
+   next.set(job.id,Math.min(now,at));
+  }
+  return next;
+ }
+ function completionAge(jobs,job,times,now){
+  if(job.status!=='completed')return null;
+  const branch=branchJobs(jobs,job.id);
+  if(branch.some(j=>['queued','running','failed'].includes(j.status)))return null;
+  // An older parent cannot swallow a freshly completed worker.
+  const at=Math.max(...branch.filter(j=>j.status==='completed').map(j=>times.get(j.id)??stamp(j.updated_at)??stamp(j.created_at)??now));
+  return Math.max(0,now-at);
+ }
+ function cardJobs(jobs,showCompleted,times=new Map(),now=Date.now()/1000){
+  if(showCompleted)return jobs;
+  const hidden=new Set();
+  for(const job of jobs){
+   const age=completionAge(jobs,job,times,now);
+   if(age===null || age<COMPLETED_LINGER_SECONDS)continue;
+   for(const child of branchJobs(jobs,job.id))hidden.add(child.id);
+  }
+  return jobs.filter(j=>!hidden.has(j.id));
+ }
+ function cardOpacity(jobs,job,showCompleted,times,now=Date.now()/1000){
+  const age=showCompleted?null:completionAge(jobs,job,times,now);
+  return age===null?1:Math.max(.2,1-.8*age/COMPLETED_LINGER_SECONDS);
+ }
+ function syncExpanded(jobs,previousJobs,expanded){
+  const active=(job,all)=>branchJobs(all,job.id).some(j=>['running','queued'].includes(j.status));
+  const previous=new Map(previousJobs.map(j=>[j.id,j])), next=new Map();
+  for(const job of jobs){
+   const old=previous.get(job.id);
+   next.set(job.id,expanded.has(job.id)?expanded.get(job.id):true);
+   if(old && active(job,jobs) && !active(old,previousJobs))next.set(job.id,true);
+  }
+  return next;
+ }
+ function branchTitle(job){const title=(job.request || '').replace(/\s+/g,' ').trim() || 'Untitled task';return title.length>90?title.slice(0,87)+'…':title;}
+ const eventKey = event => event.id || JSON.stringify([event.at,event.kind,event.tool,event.text]);
+ function eventsFor(jobs) {
+  return jobs.flatMap(job => (job.events || []).map(event => ({...event,jobId:job.id,request:job.request,key:JSON.stringify([job.id,eventKey(event)])}))).sort((a,b)=>(a.at??Infinity)-(b.at??Infinity));
+ }
+ function mergeHistory(previous,jobs,limit=2000) {
+  const old=new Map(previous.map(j=>[j.id,j]));
+  return jobs.map(job=>{const entries=new Map((old.get(job.id)?.events || []).map(e=>[eventKey(e),e]));for(const e of job.events || [])entries.set(eventKey(e),e);return {...job,events:Array.from(entries.values()).sort((a,b)=>(a.at??Infinity)-(b.at??Infinity)).slice(-limit)};});
+ }
+ function shouldFollow(el){return el.scrollHeight-el.scrollTop-el.clientHeight<48;}
  function feedState(mode) {
   return {
    live:{label:'Live',tone:'live',message:'Connected. Thread progress and feedback update every second.'},
@@ -104,7 +236,7 @@ globalThis.ThreadCore = (() => {
  function statusLabel(status) {return {queued:'Queued',running:'Running',completed:'Completed',failed:'Failed',cancelled:'Cancelled',observed:'Saved activity',unknown:'Unknown'}[status] || 'Unknown';}
  function visibleEvents(events,showTools) {return showTools?events:events.filter(e=>!['tool_started','tool_completed'].includes(e.kind));}
  function inViewport(rect,viewport) {return rect.bottom>viewport.top && rect.top<viewport.bottom;}
- return {normalize,filterJobs,selectId,eventsFor,feedState,time,feedback,statusLabel,inViewport,visibleEvents};
+ return {cardOpacity,syncCompletionTimes,cardJobs,syncExpanded,buildTree,branchJobs,branchTitle,mergeHistory,shouldFollow,normalize,filterJobs,selectId,eventsFor,feedState,time,feedback,statusLabel,inViewport,visibleEvents};
 })();
 </script>
 <script>
@@ -112,7 +244,7 @@ globalThis.ThreadCore = (() => {
 (() => {
  const C = ThreadCore;
  const $ = id => document.getElementById(id);
- const state = {showTools:false,data:null,selected:null,filter:'all',query:'',paused:false,busy:false,error:false,controller:null,generation:0};
+ const state = {completionTimes:new Map(),showCompleted:false,expanded:new Map(),zoom:1,follow:true,showTools:true,data:null,selected:null,filter:'all',query:'',paused:false,busy:false,error:false,controller:null,generation:0};
  const threadNodes = new Map(), eventNodes = new Map();
  let detailKey = null, eventSignature = '', totalEvents = null;
  function text(node,value) {if(node.textContent!==value) node.textContent=value;}
@@ -130,28 +262,61 @@ globalThis.ThreadCore = (() => {
   text($('last-update'),state.data?.updated_at!=null?'Feed updated '+C.time(state.data.updated_at):'No feed timestamp available');
  }
  function choose(id) {
-  state.selected=id;render();$('main').scrollTop=0;
+  state.selected=id;state.follow=true;const jobs=state.data?.jobs || [];let at=jobs.find(j=>j.id===id)?.parent_id;const seen=new Set();while(at&&!seen.has(at)){seen.add(at);state.expanded.set(at,true);at=jobs.find(j=>j.id===at)?.parent_id;}render();
  }
  function renderThreads() {
-  const jobs=state.data?.jobs || [];
-  const visible=C.filterJobs(jobs,state.filter,state.query);
+  const now=Date.now()/1000, jobs=state.data?.jobs || [], tree=C.buildTree(C.cardJobs(jobs,state.showCompleted,state.completionTimes,now),state.filter,state.query);
+  $('show-completed').setAttribute('aria-checked',String(state.showCompleted));
   text($('thread-count'),String(jobs.length));
-  const list=$('thread-list'), oldTop=list.scrollTop;
-  const ids=new Set(visible.map(j=>j.id));
-  for(const [id,node] of threadNodes) if(!ids.has(id)){node.remove();threadNodes.delete(id);}
-  visible.forEach((job,index)=>{
-   let node=threadNodes.get(job.id);
-   if(!node){node=element('button','thread');node.type='button';node.append(element('span','thread-title'),element('span','thread-meta'));node.lastChild.append(element('span','status'),element('span','thread-time'));node.addEventListener('click',()=>choose(job.id));threadNodes.set(job.id,node);}
-   text(node.firstChild,job.request || 'Untitled request');
-   node.setAttribute('aria-pressed',String(state.selected===job.id));
-   const status=node.lastChild.firstChild;status.dataset.status=job.status;text(status,C.statusLabel(job.status));
-   text(node.lastChild.lastChild,job.updated_at==null?'No timestamp':C.time(job.updated_at));
-   node.title=job.request || job.id;
-   const current=list.children[index];if(current!==node)list.insertBefore(node,current || null);
-  });
-  $('list-empty').hidden=visible.length>0;
-  text($('list-empty'),!state.data?(state.error?'Feed unavailable. Retrying…':'Loading threads…'):jobs.length?'No threads match this view.':'No threads yet.');
-  list.scrollTop=oldTop;
+  const canvas=$('tree-canvas'), oldTop=canvas.scrollTop, oldLeft=canvas.scrollLeft;
+  const ids=new Set(jobs.map(j=>j.id)), filtered=state.filter!=='all'||Boolean(state.query.trim());
+  for(const [id,node] of threadNodes)if(!ids.has(id)){node.remove();threadNodes.delete(id);state.expanded.delete(id);}
+  const number=new Map(jobs.map((j,i)=>[j.id,String(i+1).padStart(2,'0')]));
+  function draw(nodes,list){
+   const visibleIds=new Set(nodes.map(n=>n.job.id));
+   for(const node of Array.from(list.children))if(!visibleIds.has(node.dataset.jobId))node.remove();
+   nodes.forEach((entry,index)=>{
+    const {job,children,context,orphan}=entry;
+    let item=threadNodes.get(job.id);
+    if(!item){
+     item=element('li','tree-item');item.dataset.jobId=job.id;
+     const wrap=element('div','node-wrap'), button=element('button','thread');button.type='button';button.dataset.jobId=job.id;
+     const kind=element('span','node-kind');kind.append(element('span','node-role'),element('span','node-number'));
+     const meta=element('span','thread-meta');meta.append(element('span','status'),element('span','thread-time'));
+     button.append(kind,element('span','thread-title'),meta);button.addEventListener('click',()=>choose(job.id));
+     const toggle=element('button','branch-toggle');toggle.type='button';toggle.addEventListener('click',()=>{state.expanded.set(job.id,toggle.getAttribute('aria-expanded')!=='true');renderThreads();});
+     const group=element('ul','tree-children');group.id='children-'+job.id;group.setAttribute('aria-label','Workers for '+C.branchTitle(job));toggle.setAttribute('aria-controls',group.id);
+     wrap.append(button,toggle);item.append(wrap,group);threadNodes.set(job.id,item);
+    }
+    item.dataset.context=String(context);
+    const button=item.firstChild.firstChild, toggle=item.firstChild.lastChild, group=item.lastChild;
+    const branch=C.branchJobs(jobs,job.id);
+    if(!state.expanded.has(job.id))state.expanded.set(job.id,true);
+    const expanded=filtered || state.showCompleted || state.expanded.get(job.id);
+    button.dataset.worker=String(Boolean(job.parent_id));button.dataset.status=job.status;
+    item.firstChild.style.opacity=String(C.cardOpacity(jobs,job,state.showCompleted,state.completionTimes,now));
+    text(button.querySelector('.node-role'),orphan?'Parent outside view':!job.parent_id?'Task branch':children.length?'Worker branch':'Worker leaf');
+    text(button.querySelector('.node-number'),'#'+number.get(job.id));
+    text(button.querySelector('.thread-title'),C.branchTitle(job));
+    button.setAttribute('aria-pressed',String(state.selected===job.id));button.title=job.request || 'Untitled task';
+    const status=button.querySelector('.status');status.dataset.status=job.status;text(status,C.statusLabel(job.status));
+    text(button.querySelector('.thread-time'),context?'Parent context':job.source==='saved'?'Saved':'Live feed');
+    const expandable=children.length>0 || !expanded;
+    item.dataset.collapsed=String(!expanded);item.firstChild.dataset.collapsed=String(!expanded);
+    toggle.hidden=!expandable;toggle.disabled=filtered || state.showCompleted;toggle.setAttribute('aria-expanded',String(Boolean(expanded)));
+    const foldLabel=(expanded?'Fold':'Open')+' '+(job.parent_id?'worker':'task')+(branch.length>1?' · '+(branch.length-1)+' worker'+(branch.length===2?'':'s'):'');
+    toggle.setAttribute('aria-label',foldLabel);toggle.title=foldLabel;
+    text(toggle,expanded?'− '+foldLabel:'＋');
+    draw(children,group);group.hidden=!expanded || !children.length;
+    if(list.children[index]!==item)list.insertBefore(item,list.children[index] || null);
+   });
+  }
+  draw(tree,$('thread-list'));
+  $('list-empty').hidden=tree.length>0;
+  text($('list-empty'),!state.data?(state.error?'Feed unavailable. Retrying…':'Loading branches…'):jobs.length?'No branches match this view.':'Your next task will grow a branch here.');
+  const active=jobs.filter(j=>['running','queued'].includes(j.status)).length;
+  text($('root-count'),jobs.length+' nodes · '+active+' active');
+  canvas.scrollTop=oldTop;canvas.scrollLeft=oldLeft;
   $('all-activity').setAttribute('aria-pressed',String(state.selected==='all-activity'));
  }
  function eventNode(event,combined) {
@@ -164,8 +329,9 @@ globalThis.ThreadCore = (() => {
   if(event.exit_code!==undefined)head.append(element('span','',`Exit ${event.exit_code}`));
   if(event.success!==undefined)head.append(element('span','',event.success?'Succeeded':'Unsuccessful'));
   node.append(head);
-  if(combined){const button=element('button','event-thread',event.request || 'Open thread');button.type='button';button.addEventListener('click',()=>choose(event.jobId));node.append(button);}
+  if(combined){const button=element('button','event-thread',C.branchTitle({request:event.request}));button.type='button';button.title=event.request || 'Open thread';button.addEventListener('click',()=>choose(event.jobId));node.append(button);}
   if(event.text)node.append(element('p','event-body',event.text));
+  if(event.output_excerpt)node.append(element('pre','event-body event-output',event.output_excerpt));
   for(const [key,label] of [['current_action','Action'],['approach','Approach'],['finding','Finding'],['blocker','Blocker']])if(event[key] && event[key]!==event.text)node.append(element('p','event-body event-extra',label+': '+event[key]));
   return node;
  }
@@ -177,39 +343,42 @@ globalThis.ThreadCore = (() => {
    text($('empty-title'),state.error?'Waiting for the connection':state.data?'Ready when you are':'Connecting to your work');
    text($('empty-copy'),state.error?'The feed is unavailable. This page will reconnect automatically.':state.data?'Ask by voice and any spawned threads will appear here, with their progress and feedback.':'Requests, progress and feedback will appear here.');return;
   }
-  const main=$('main'), oldTop=main.scrollTop;
+  const main=$('terminal-screen'), oldTop=main.scrollTop;
   const changed=detailKey!==state.selected;
   const viewport=main.getBoundingClientRect(), mainTop=viewport.top;
   const anchor=!changed?Array.from($('timeline').children).find(n=>C.inViewport(n.getBoundingClientRect(),viewport)):null;
   const anchorKey=anchor?.dataset.eventKey, anchorOffset=anchor?anchor.getBoundingClientRect().top-mainTop:0;
   if(changed){eventNodes.clear();$('timeline').replaceChildren();eventSignature='';detailKey=state.selected;}
-  text($('detail-eyebrow'),combined?'Across all threads':'Voice request');
-  text($('request'),combined?'All activity':job.request || 'Untitled request');
+  text($('detail-eyebrow'),combined?'Conversation root · all branches':job.parent_id?'Delegated worker · branch activity':'Task branch · worker activity');
+  text($('request'),combined?'Main live thread':job.request || 'Untitled request');
   $('job-status').hidden=combined;$('job-created').hidden=combined;$('job-updated').hidden=combined;
+  const parent=job?.parent_id && jobs.find(j=>j.id===job.parent_id);$('parent-worker').hidden=!parent;if(parent){text($('parent-worker'),'↑ Parent worker');$('parent-worker').title=parent.request;$('parent-worker').dataset.parentId=parent.id;}
   text($('job-source'),combined?`${jobs.length} threads · chronological feed`:(job.source==='saved'||job.status==='observed'?'Source: saved activity':'Source: live feed'));
   if(job){text($('job-status'),C.statusLabel(job.status));$('job-status').dataset.status=job.status;text($('job-created'),'Created '+C.time(job.created_at));text($('job-updated'),'Updated '+C.time(job.updated_at));}
-  const events=C.visibleEvents(C.eventsFor(combined?jobs:[job]),state.showTools);
+  const scope=combined?jobs:C.branchJobs(jobs,job.id), showOrigins=combined||scope.length>1;
+  const events=C.visibleEvents(C.eventsFor(scope),state.showTools);
   const lastFeedback=events.filter(C.feedback).at(-1);
   for(const key of ['current_action','approach','finding','blocker','result_summary','feedback']){
    const field=$('field-'+key), value=combined?'':key==='feedback'?(lastFeedback?.text || ''):job[key];
    field.hidden=!value;text(field.querySelector('p'),value || '');
   }
   $('summary').hidden=combined || !Array.from($('summary').children).some(n=>!n.hidden);
-  text($('timeline-title'),`Activity${events.length?' · '+events.length:''}`);
+  text($('timeline-title'),`Terminal feed${events.length?' · '+events.length:''}`);
   const signature=JSON.stringify(events);
   if(signature!==eventSignature){
    const keys=new Set(events.map(e=>e.key));
    for(const [key,node] of eventNodes)if(!keys.has(key)){node.remove();eventNodes.delete(key);}
    events.forEach((event,index)=>{
     let node=eventNodes.get(event.key);const version=JSON.stringify(event);
-    if(!node || node.dataset.version!==version){const replacement=eventNode(event,combined);replacement.dataset.version=version;if(node)node.replaceWith(replacement);node=replacement;eventNodes.set(event.key,node);}
+    if(!node || node.dataset.version!==version){const replacement=eventNode(event,showOrigins);replacement.dataset.version=version;if(node)node.replaceWith(replacement);node=replacement;eventNodes.set(event.key,node);}
     const current=$('timeline').children[index];if(current!==node)$('timeline').insertBefore(node,current || null);
    });eventSignature=signature;
   }
   $('timeline-empty').hidden=events.length>0;$('latest').disabled=!events.length;
-  if(changed)main.scrollTop=0;
+  if(changed || state.follow)main.scrollTop=main.scrollHeight;
   else if(anchorKey && eventNodes.has(anchorKey)){const next=eventNodes.get(anchorKey);main.scrollTop=oldTop+next.getBoundingClientRect().top-mainTop-anchorOffset;}
   else main.scrollTop=oldTop;
+  text($('follow'),state.follow?'Following live':'Scrollback');$('follow').setAttribute('aria-pressed',String(state.follow));
  }
  function render(){connection();renderThreads();renderDetail();}
  async function poll(){
@@ -219,24 +388,42 @@ globalThis.ThreadCore = (() => {
   try{
    const response=await fetch('/api/threads',{cache:'no-store',credentials:'same-origin',signal:controller.signal,headers:{Accept:'application/json'}});
    if(!response.ok)throw new Error('Thread feed unavailable');
-   const data=C.normalize(await response.json());
+   const data=C.normalize(await response.json());data.jobs=C.mergeHistory(state.data?.jobs || [],data.jobs);
    if(state.paused || generation!==state.generation)return;
-   state.data=data;state.error=false;state.selected=C.selectId(data.jobs,state.selected);
+   state.completionTimes=C.syncCompletionTimes(data.jobs,state.data?.jobs || [],state.completionTimes);
+   state.expanded=C.syncExpanded(data.jobs,state.data?.jobs || [],state.expanded);
+   state.selected=state.data?C.selectId(data.jobs,state.selected,state.data.jobs):'all-activity';state.data=data;state.error=false;
    const count=data.jobs.reduce((sum,j)=>sum+j.events.length,0);
    if(totalEvents!==null && count>totalEvents)announce(`${count-totalEvents} new activity update${count-totalEvents===1?'':'s'}.`);
    totalEvents=count;render();
   }catch(error){if(!state.paused && generation===state.generation){state.error=true;render();}}
   finally{clearTimeout(timeout);state.busy=false;if(state.controller===controller)state.controller=null;}
  }
+ $('show-completed').addEventListener('click',()=>{state.showCompleted=!state.showCompleted;renderThreads();});
  $('search').addEventListener('input',event=>{state.query=event.target.value;renderThreads();});
- document.querySelectorAll('[data-filter]').forEach(button=>button.addEventListener('click',()=>{state.filter=button.dataset.filter;document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));renderThreads();}));
+ document.querySelectorAll('[data-filter]').forEach(button=>button.addEventListener('click',()=>{state.filter=button.dataset.filter;if(state.filter==='finished')state.showCompleted=true;document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));renderThreads();}));
  $('all-activity').addEventListener('click',()=>choose('all-activity'));
+ $('parent-worker').addEventListener('click',()=>choose($('parent-worker').dataset.parentId));
  $('pause').addEventListener('click',()=>{state.paused=!state.paused;state.generation++;if(state.paused)state.controller?.abort();connection();if(!state.paused)poll();});
  $('retry').addEventListener('click',poll);
  $('show-tools').addEventListener('click',()=>{state.showTools=!state.showTools;$('show-tools').setAttribute('aria-pressed',String(state.showTools));text($('show-tools'),state.showTools?'Hide tool activity':'Show tool activity');renderDetail();});
- $('latest').addEventListener('click',()=>{$('main').scrollTop=$('main').scrollHeight;});
+ function followLatest(){state.follow=true;renderDetail();}
+ $('latest').addEventListener('click',followLatest);
+ $('follow').addEventListener('click',()=>{state.follow=!state.follow;renderDetail();});
+ $('terminal-screen').addEventListener('scroll',()=>{state.follow=C.shouldFollow($('terminal-screen'));text($('follow'),state.follow?'Following live':'Scrollback');$('follow').setAttribute('aria-pressed',String(state.follow));});
+ function zoom(value){state.zoom=Math.max(.5,Math.min(1.5,Math.round(value*10)/10));$('tree-stage').style.zoom=state.zoom;text($('zoom-level'),Math.round(state.zoom*100)+'%');}
+ $('zoom-in').addEventListener('click',()=>zoom(state.zoom+.1));
+ $('zoom-out').addEventListener('click',()=>zoom(state.zoom-.1));
+ $('zoom-reset').addEventListener('click',()=>{zoom(1);$('tree-canvas').scrollTo(0,0);});
+ const canvas=$('tree-canvas');let drag=null;
+ canvas.addEventListener('pointerdown',event=>{if(event.pointerType==='touch'||event.button!==0||event.target.closest('button,input'))return;drag={x:event.clientX,y:event.clientY,left:canvas.scrollLeft,top:canvas.scrollTop};canvas.setPointerCapture(event.pointerId);canvas.classList.add('dragging');});
+ canvas.addEventListener('pointermove',event=>{if(!drag)return;canvas.scrollLeft=drag.left+drag.x-event.clientX;canvas.scrollTop=drag.top+drag.y-event.clientY;});
+ function endDrag(){drag=null;canvas.classList.remove('dragging');}
+ canvas.addEventListener('pointerup',endDrag);canvas.addEventListener('pointercancel',endDrag);canvas.addEventListener('lostpointercapture',endDrag);
  window.addEventListener('online',poll);
  poll();setInterval(poll, 1000);
+ // Age cards even when the feed is unchanged or temporarily unavailable. Pause holds the view.
+ setInterval(()=>{if(state.data&&!state.paused)renderThreads();},1000);
 })();
 </script>
 </body>

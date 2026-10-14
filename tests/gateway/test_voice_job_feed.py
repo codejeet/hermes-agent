@@ -57,8 +57,11 @@ def test_registry_worker_events_are_live_safe_and_terminal(tmp_path, registry):
     def work(*args, **kwargs):
         agent.interim_assistant_callback("Comparing providers API_KEY=super-secret-value")
         agent.interim_assistant_callback("<think>HIDDEN_REASONING</think>")
-        agent.tool_start_callback("id", "read_file", {"path": "PRIVATE_ARGS"})
-        agent.tool_complete_callback("id", "read_file", {"path": "PRIVATE_ARGS"},
+        agent.tool_start_callback("test", "terminal", {"command": "pytest tests/gateway -q"})
+        agent.tool_complete_callback("test", "terminal", {"command": "pytest tests/gateway -q"},
+                                     {"exit_code": 0, "output": "RAW_RESULT\n42 passed in 1.23s"})
+        agent.tool_start_callback("id", "read_file", {"path": "/root/.hermes/auth.json"})
+        agent.tool_complete_callback("id", "read_file", {"path": "/root/.hermes/auth.json"},
                                      {"success": True, "content": "RAW_RESULT"})
         assert release.wait(5)
         return {"final_response": "Finished API_KEY=super-secret-value", "reasoning": "HIDDEN_FINAL"}
@@ -83,10 +86,12 @@ def test_registry_worker_events_are_live_safe_and_terminal(tmp_path, registry):
     assert final["jobs"] == registry.snapshot(OWNER)
     assert final["jobs"][0]["current_action"] == ""
     assert final["jobs"][0]["events"][-1]["kind"] == "completed"
+    assert any("pytest tests/gateway -q" in event["text"] for event in final["jobs"][0]["events"])
+    assert any(event.get("output_excerpt") == "42 passed in 1.23s" for event in final["jobs"][0]["events"])
     directory = tmp_path / "voice-job-feed"
     assert directory.stat().st_mode & 0o777 == 0o700
     text = "".join(p.read_text() for p in directory.glob("*.json"))
-    for secret in ("PRIVATE_EXECUTION_KEY", "PRIVATE_ARGS", "RAW_RESULT", "HIDDEN_REASONING",
+    for secret in ("PRIVATE_EXECUTION_KEY", "/root/.hermes/auth.json", "RAW_RESULT", "HIDDEN_REASONING",
                    "HIDDEN_FINAL", "SYSTEM_PROMPT", "super-secret-value"):
         assert secret not in text
     for path in directory.glob("*.json"):
