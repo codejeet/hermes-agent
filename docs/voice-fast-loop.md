@@ -6,6 +6,49 @@ selects the full tool-using worker. Existing voice-message attachments retain th
 normal gateway turn path. The continuous Discord mixer should be enabled, with
 ambient/ack effects disabled if not wanted.
 
+## Persistent main conversation and active progress
+
+Opt in with the supported CLI (model IDs must exist in the authenticated catalog):
+
+```bash
+hermes config set voice.main_thread.enabled true
+hermes config set voice.job_model.provider openai-codex
+hermes config set voice.job_model.model gpt-6-astra
+hermes config set voice.fast_ack.provider openai-codex
+hermes config set voice.fast_ack.model gpt-6-luna
+hermes config set voice.fast_ack.reasoning_effort medium
+hermes config set voice.active_progress.enabled true
+hermes config set voice.active_progress.interval_seconds 12
+```
+
+The full agent owns one durable conversation per exact verified voice owner
+(profile, platform, channel/thread, requester, scope and alternate IDs). Its
+normal tool/approval and context-engine path remains in use. Main turns share a
+single writer lease and follow compression continuations. The fast model handles
+immediate conversation and public progress; it does not execute tools or plan
+substantive work. Quick exchanges persist under the same writer lease without
+blocking speech. A new fast-lane process reads at most eight public dialogue
+messages from that exact main, not arbitrary sessions or private reasoning.
+
+With this option, main turns are serialized; independent tool work can still be
+delegated by the main agent. Without it, the older independent-job mode remains.
+The fast model retains its configured reasoning effort even during busy recovery.
+
+The optional progress pump checks for changed public evidence every 12 seconds
+(configurable from 8 to 120). It includes actual exact-parent descendants, keeps
+observing them after the parent turn returns, and stays quiet when evidence is
+unchanged or the model chooses silence. It avoids interrupting existing speech.
+Child completion notifications return through the main writer rather than a
+competing text-chat writer. Audio eligibility remains tied to the dispatching
+request, never a later question's fresh output permission. Stop/mute and receiver
+lifetime still fence late speech without cancelling work.
+
+This is not durable execution across gateway shutdown. Live task observations
+and audio leases are process-local; main dialogue is persisted. Python changes
+need a supported gateway restart and a live-call check. Do not restart an active
+call merely to activate this feature. Saving settings or passing source/provider
+tests is not proof that an existing gateway loaded the new code.
+
 ## Invited voice rooms
 
 Only approved users may summon a join. A successful `/voice join` opens listening
@@ -79,7 +122,7 @@ latency from arbitrary conversation or from speech synthesis.
   not cancel accepted work. Pre-interruption jobs cannot start late audio.
 - Quick replies and independent investigations can run while another job is busy.
   If the full router times out while busy, complete requests get one small,
-  tool-free independence check (up to three seconds, minimal reasoning). Only a
+  tool-free independence check (up to three seconds, configured reasoning effort). Only a
   strict positive result starts a separate job. Short fragments, ambiguous or
   dependent requests do not fail open into more work; narrow corrections still
   steer the existing task. Normal router reasoning settings stay unchanged.

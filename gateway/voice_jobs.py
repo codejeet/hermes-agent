@@ -15,6 +15,35 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextvars import ContextVar
+
+# Inherited only across actual delegated execution, never recovered by a global
+# session search. Each nesting level replaces this exact-parent capability.
+_VOICE_PARENT = ContextVar('voice_public_parent', default=None)
+
+
+def run_observed_voice_child(parent, child, **kwargs):
+    binding = _VOICE_PARENT.get()
+    if binding is None:
+        return child.run_conversation(**kwargs)
+    registry, owner, job_id, bound_agent = binding
+    parent_id = getattr(parent, 'session_id', None)
+    if (parent is not bound_agent or not isinstance(parent_id, str)
+            or getattr(child, '_parent_session_id', None) != parent_id):
+        return child.run_conversation(**kwargs)
+    # Capacity affects observability only: it must not cancel authorized work.
+    try:
+        record = registry.create(owner, 'Delegated work')
+    except ValueError:
+        return child.run_conversation(**kwargs)
+    key = 'voice-child:' + record['id']
+    registry.attach_key(owner, record['id'], key)
+    job = registry._get(owner, record['id'])
+    with job.lock:
+        job.data.update(parent_id=job_id, session_parent_id=parent_id,
+                        kind='delegated_worker')
+    return registry.run_conversation(owner, key, child, **kwargs)
+
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -244,10 +273,28 @@ class VoiceJobRegistry:
         if job.key:
             self._keys.pop(job.key, None)
 
+    def _live_ancestors(self):
+        # Called under the map lock. Keep exact-owner ancestry while any child
+        # is live, even if the main turn has already returned to the listener.
+        protected = set()
+        for job in self._jobs.values():
+            if job.data['status'] in _TERMINAL:
+                continue
+            parent_id = job.data.get('parent_id')
+            while parent_id and parent_id not in protected:
+                parent = self._jobs.get(parent_id)
+                if parent is None or parent.owner != job.owner:
+                    break
+                protected.add(parent_id)
+                parent_id = parent.data.get('parent_id')
+        return protected
+
     def _prune(self):
         now = self._clock()
+        protected = self._live_ancestors()
         for job_id, job in list(self._jobs.items()):
-            if job.data["status"] in _TERMINAL and now - job.data["updated_at"] >= self._retention:
+            if (job_id not in protected and job.data["status"] in _TERMINAL
+                    and now - job.data["updated_at"] >= self._retention):
                 self._remove(job_id)
 
     def _get(self, owner, job_id):
@@ -267,7 +314,9 @@ class VoiceJobRegistry:
         with job.lock:
             return copy.deepcopy({**job.data, "events": list(job.events)})
 
-    def create(self, owner: VoiceJobOwner, request: str) -> dict:
+    def create(self, owner: VoiceJobOwner, request: str, *, kind='voice_worker') -> dict:
+        if kind not in {'main', 'voice_worker'}:
+            raise ValueError('Unknown voice execution kind')
         if not isinstance(owner, VoiceJobOwner):
             raise ValueError("verified voice owner required")
         with self._lock:
@@ -275,14 +324,16 @@ class VoiceJobRegistry:
             own = [j for j in self._jobs.values() if j.owner == owner]
             while len(own) >= self._per_owner or len(self._jobs) >= self._max_jobs:
                 candidates = own if len(own) >= self._per_owner else list(self._jobs.values())
-                terminal = [j for j in candidates if j.data["status"] in _TERMINAL]
+                protected = self._live_ancestors()
+                terminal = [j for j in candidates if j.data["status"] in _TERMINAL
+                            and j.data['id'] not in protected]
                 if not terminal:
                     raise ValueError("voice job capacity reached")
                 victim = min(terminal, key=lambda j: j.data["updated_at"])
                 self._remove(victim.data["id"])
                 own = [j for j in self._jobs.values() if j.owner == owner]
             job_id, now = uuid.uuid4().hex[:16], self._clock()
-            data = dict(id=job_id, request=_public_text(request), status="queued",
+            data = dict(id=job_id, request=_public_text(request), status="queued", kind=kind,
                         created_at=now, updated_at=now, finding="", current_action="",
                         approach="", blocker="", result_summary="",
                         result_context="", latest_public_update="")
@@ -407,7 +458,7 @@ class VoiceJobRegistry:
         self._event(job, "steer_" + status, message)
         return {"status": status, "job_id": job_id, "message": message}
 
-    def run_conversation(self, owner, key, agent, message, **kwargs):
+    def run_conversation(self, owner, key, agent, message=None, **kwargs):
         """Internal gateway seam around the REAL synchronous worker lifetime.
 
         Does not construct an agent or alter prompts, policy, approvals, model,
@@ -417,7 +468,7 @@ class VoiceJobRegistry:
             job_id = self._keys.get(key)
         job = self._get(owner, job_id)
         if job is None:
-            return agent.run_conversation(message, **kwargs)
+            return agent.run_conversation(*(() if message is None else (message,)), **kwargs)
         with job.lock:
             if job.data["status"] != "queued":
                 raise ValueError("voice job worker was already started or finished")
@@ -464,6 +515,13 @@ class VoiceJobRegistry:
                     data = parsed if type(parsed) is dict else {}
                 except (ValueError, TypeError, RecursionError):
                     pass
+            if name == 'delegate_task' and isinstance(data.get('delegation_id'), str):
+                ident = data['delegation_id']
+                if re.fullmatch(r'deleg_[A-Za-z0-9_-]{1,100}', ident):
+                    with job.lock:
+                        ids = job.data.setdefault('delegation_ids', [])
+                        if ident not in ids and len(ids) < 32:
+                            ids.append(ident)
             metadata = {}
             if type(data.get("exit_code")) is int:
                 metadata["exit_code"] = data["exit_code"]
@@ -491,10 +549,11 @@ class VoiceJobRegistry:
                     return previous(*args, **kw)
             return callback
 
+        parent_token = _VOICE_PARENT.set((self, owner, job_id, agent))
         try:
             for name, observer in zip(callbacks, (started, completed, commentary)):
                 setattr(agent, name, chain(name, observer))
-            result = agent.run_conversation(message, **kwargs)
+            result = agent.run_conversation(*(() if message is None else (message,)), **kwargs)
             if not isinstance(result, dict):
                 self.finish(owner, job_id, "failed", summary="Worker returned no result.")
             else:
@@ -514,5 +573,10 @@ class VoiceJobRegistry:
             self.finish(owner, job_id, "failed", summary="Worker failed; no public result is available.")
             raise
         finally:
+            _VOICE_PARENT.reset(parent_token)
             for name, original in originals.items():
                 setattr(agent, name, original)
+            with self._lock:
+                if self._keys.get(key) == job_id:
+                    self._keys.pop(key, None)
+                job.key = ""

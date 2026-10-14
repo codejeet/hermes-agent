@@ -21875,6 +21875,10 @@ class GatewayRunner(VoiceDirectorMixin, GatewayAuthorizationMixin, GatewayKanban
         acceptance can still cause durable at-least-once replay.
         """
         source = self._build_process_event_source(evt)
+        if source and str(evt.get('session_key') or '').startswith('voice:voice-job:main:'):
+            voice_result = await self._voice_main_completion(synth_text, evt, source)
+            if voice_result is not None:
+                return voice_result
         if not source:
             # API-server-originated sessions bind a RAW session key (the
             # X-Hermes-Session-Id value — see _bind_api_server_session), not a

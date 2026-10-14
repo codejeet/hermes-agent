@@ -38,6 +38,14 @@ def local_job_checkin(text: str, jobs: list[dict]) -> str | None:
     running = sum(j.get('status') == 'running' for j in active)
     queued = len(active) - running
     if execution:
+        main = next((j for j in active if j.get('kind') == 'main'), None)
+        if main:
+            if main.get('status') == 'queued':
+                return "That request is queued in my main conversation. You can keep talking to me."
+            children = any(j.get('kind') == 'delegated_worker' for j in active)
+            return ("I'm working in my persistent main conversation"
+                    + (" with delegated work in progress." if children else ".")
+                    + " You can keep talking to me while I work.")
         if not active:
             return "There is no active background task recorded for this call right now."
         if not running:

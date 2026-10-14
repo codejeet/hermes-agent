@@ -80,7 +80,7 @@ async def test_short_fragments_never_go_to_recovery_even_if_provider_would_appro
 
 
 @pytest.mark.asyncio
-async def test_recovery_is_focused_minimal_and_bounded_at_provider(monkeypatch):
+async def test_recovery_preserves_configured_effort_and_bounded_deadline(monkeypatch):
     calls = []
     def call(**kwargs):
         calls.append(kwargs)
@@ -90,7 +90,7 @@ async def test_recovery_is_focused_minimal_and_bounded_at_provider(monkeypatch):
     route = await director.recover_busy(REQUEST, JOBS)
     assert route and route.response_mode == 'work'
     assert calls[0]['timeout'] <= 3
-    assert calls[0]['reasoning_config']['effort'] == 'minimal'
+    assert calls[0]['reasoning_config']['effort'] == 'medium'
     assert calls[0]['max_tokens'] <= 80
     assert 'dependent' in calls[0]['messages'][0]['content'].lower()
     assert director.config['reasoning_effort'] == 'medium'
