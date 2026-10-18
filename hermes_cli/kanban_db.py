@@ -3653,8 +3653,12 @@ def add_comment(
             "VALUES (?, ?, ?, ?)",
             (task_id, author.strip(), body.strip(), now),
         )
-        _append_event(conn, task_id, "commented", {"author": author, "len": len(body)})
-        return int(cur.lastrowid or 0)
+        comment_id = int(cur.lastrowid or 0)
+        _append_event(
+            conn, task_id, "commented",
+            {"author": author, "len": len(body), "comment_id": comment_id},
+        )
+        return comment_id
 
 
 def list_comments(conn: sqlite3.Connection, task_id: str) -> list[Comment]:
@@ -8064,6 +8068,34 @@ def _clear_failure_counter(conn: sqlite3.Connection, task_id: str) -> None:
 _clear_spawn_failures = _clear_failure_counter
 
 
+def _requeued_after_evidence(
+    conn: sqlite3.Connection, task_id: str, created_at: int,
+    event_id: Optional[int],
+) -> bool:
+    """A supported ready transition supersedes an older respawn hint.
+
+    Event IDs break same-second ties; timestamp equality alone is not proof
+    of a later request. Legacy evidence without an event needs a strictly
+    newer timestamp. Comments and arbitrary status changes are not requeues.
+    """
+    rows = conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? "
+        "AND (created_at > ? OR (created_at = ? AND id > ?)) "
+        "AND kind IN ('status', 'promoted', 'promoted_manual', 'unblocked', 'reclaimed')",
+        (task_id, created_at, created_at, event_id),
+    )
+    for row in rows:
+        if row["kind"] == "status":
+            try:
+                payload = json.loads(row["payload"] or "null")
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(payload, dict) or payload.get("status") != "ready":
+                continue
+        return True
+    return False
+
+
 def check_respawn_guard(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
     """Return a guard reason if ``task_id`` should NOT be re-spawned, else None.
 
@@ -8104,8 +8136,10 @@ def check_respawn_guard(conn: sqlite3.Connection, task_id: str) -> Optional[str]
 
     ``"active_pr"``
         A GitHub PR URL appears in a recent task comment (within
-        ``_RESPAWN_GUARD_PR_WINDOW`` seconds).  A prior worker already
-        opened a PR; re-spawning risks a duplicate PR on the same task.
+        ``_RESPAWN_GUARD_PR_WINDOW`` seconds). This is a conservative
+        duplication hint, not verified GitHub state. A supported requeue
+        after the comment supersedes it, just like ``recent_success``;
+        a new PR comment after that requeue is guarded again.
 
     Stale / dead claim locks are NOT a guard reason — they are handled
     by ``release_stale_claims`` and ``detect_crashed_workers`` which
@@ -8170,30 +8204,57 @@ def check_respawn_guard(conn: sqlite3.Connection, task_id: str) -> Optional[str]
     #    silently held by the guard, until the window elapses.
     cutoff = now - _RESPAWN_GUARD_SUCCESS_WINDOW
     recent_completed = conn.execute(
-        "SELECT ended_at FROM task_runs "
+        "SELECT id, ended_at FROM task_runs "
         "WHERE task_id = ? AND outcome = 'completed' AND ended_at >= ? "
-        "ORDER BY ended_at DESC LIMIT 1",
+        "ORDER BY ended_at DESC, id DESC LIMIT 1",
         (task_id, cutoff),
     ).fetchone()
     if recent_completed:
         completed_at = int(recent_completed["ended_at"] or 0)
-        requeued_after = conn.execute(
-            "SELECT 1 FROM task_events "
-            "WHERE task_id = ? AND created_at >= ? "
-            "AND kind IN ('status', 'promoted', 'unblocked', 'reclaimed') "
-            "LIMIT 1",
-            (task_id, completed_at),
+        completed_event = conn.execute(
+            "SELECT id FROM task_events WHERE task_id = ? "
+            "AND kind = 'completed' AND run_id = ? ORDER BY id DESC LIMIT 1",
+            (task_id, recent_completed["id"]),
         ).fetchone()
-        if not requeued_after:
+        if not _requeued_after_evidence(
+            conn, task_id, completed_at,
+            completed_event["id"] if completed_event else None,
+        ):
             return "recent_success"
 
-    # 4. GitHub PR URL in a recent comment — prior worker already opened a PR.
+    # 4. A recent PR URL is a duplication hint, NOT a verified open PR.
+    #    A later supported requeue deliberately resumes the same owner.
+    #    Do not add network calls to the per-task dispatcher hot path.
     pr_cutoff = now - _RESPAWN_GUARD_PR_WINDOW
     for c in conn.execute(
-        "SELECT body FROM task_comments WHERE task_id = ? AND created_at >= ?",
+        "SELECT id, body, created_at FROM task_comments "
+        "WHERE task_id = ? AND created_at >= ?",
         (task_id, pr_cutoff),
     ).fetchall():
-        if c["body"] and _RESPAWN_GUARD_PR_URL_RE.search(c["body"]):
+        if not c["body"] or not _RESPAWN_GUARD_PR_URL_RE.search(c["body"]):
+            continue
+        comment_event = conn.execute(
+            "SELECT id FROM task_events WHERE task_id = ? AND kind = 'commented' "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.comment_id') END = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (task_id, c["id"]),
+        ).fetchone()
+        if comment_event is None:
+            # Old versions did not link comments to events. Only use a
+            # same-second fence when every comment in that second has an
+            # event; the latest event is conservative for interleaved rows.
+            # Missing/ambiguous history otherwise needs a later timestamp.
+            comment_event = conn.execute(
+                "SELECT MAX(id) AS id FROM task_events "
+                "WHERE task_id = ? AND kind = 'commented' AND created_at = ? "
+                "HAVING COUNT(*) = (SELECT COUNT(*) FROM task_comments "
+                "WHERE task_id = ? AND created_at = ?)",
+                (task_id, c["created_at"], task_id, c["created_at"]),
+            ).fetchone()
+        if not _requeued_after_evidence(
+            conn, task_id, c["created_at"],
+            comment_event["id"] if comment_event else None,
+        ):
             return "active_pr"
 
     return None
