@@ -17879,6 +17879,14 @@ def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str) -> None:
     if not task_id:
         return
 
+    # Bind this process to its original claim, never to a replacement's run.
+    try:
+        expected_run_id = int(_os.environ.get("HERMES_KANBAN_RUN_ID", ""))
+    except (TypeError, ValueError):
+        return
+    if expected_run_id <= 0:
+        return
+
     from hermes_cli import kanban_db as _kb
     from hermes_cli.goals import run_kanban_goal_loop as _run_loop, DEFAULT_MAX_TURNS as _DEF_TURNS
 
@@ -17905,6 +17913,9 @@ def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str) -> None:
     max_turns = task.goal_max_turns or _DEF_TURNS
 
     def _run_turn(prompt: str) -> str:
+        # The judge can outlive a claim; do not start another stale turn.
+        if _task_status() != "running":
+            raise RuntimeError("kanban goal loop no longer owns its run")
         result = cli.agent.run_conversation(
             user_message=prompt,
             conversation_history=cli.conversation_history,
@@ -17924,7 +17935,11 @@ def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str) -> None:
         c = _kb.connect()
         try:
             t = _kb.get_task(c, task_id)
-            return t.status if t is not None else None
+            if t is None:
+                return None
+            if t.status in ("running", "ready") and t.current_run_id != expected_run_id:
+                return "ownership_lost"
+            return t.status
         finally:
             try:
                 c.close()
@@ -17934,7 +17949,8 @@ def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str) -> None:
     def _block(reason: str) -> None:
         c = _kb.connect()
         try:
-            _kb.block_task(c, task_id, reason=reason)
+            # Atomic DB fence closes the status-check/finalization race too.
+            _kb.block_task(c, task_id, reason=reason, expected_run_id=expected_run_id)
         finally:
             try:
                 c.close()
