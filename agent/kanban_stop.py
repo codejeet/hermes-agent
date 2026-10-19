@@ -14,6 +14,7 @@ loop continues instead of exiting.
 from __future__ import annotations
 
 import os
+import sqlite3
 from typing import Any, Iterable, Optional
 
 
@@ -86,6 +87,20 @@ def build_kanban_stop_nudge(
         return None
 
     tid = (task_id or os.environ.get("HERMES_KANBAN_TASK") or "").strip() or "this task"
+    # Supported scheduling also ends a worker run. Do not demand a false
+    # completion/block merely because that transition came through the API.
+    path = os.environ.get("HERMES_KANBAN_DB")
+    if path:
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+            try:
+                row = conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()
+                if row and row[0] in {"scheduled", "done", "blocked", "archived", "todo", "ready"}:
+                    return None
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass  # Unavailable state is not evidence that the worker yielded.
     return (
         "[System: You are a Hermes kanban worker. A plain-text reply is NOT a "
         "terminal state for the board.\n\n"

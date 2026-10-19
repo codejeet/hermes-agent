@@ -6752,6 +6752,7 @@ def schedule_task(
     *,
     reason: Optional[str] = None,
     expected_run_id: Optional[int] = None,
+    expected_status: Optional[str] = None,
 ) -> bool:
     """Park a task in ``scheduled`` so it is waiting on time, not human input.
 
@@ -6773,6 +6774,9 @@ def schedule_task(
         if expected_run_id is not None:
             sql += " AND current_run_id = ?"
             params.append(int(expected_run_id))
+        if expected_status is not None:
+            sql += " AND status = ?"
+            params.append(expected_status)
         cur = conn.execute(sql, params)
         if cur.rowcount != 1:
             return False
